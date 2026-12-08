@@ -281,6 +281,39 @@ Not checked yet: playing it with a joystick (headless VICE has none), the
 MiSTer, and the 16-sprites-a-line limit of the TRX64 core with many
 bullets on a line. No sound yet.
 
+### 2.2 M3 on the C64U (2026-12-07)
+
+The NET build (`VICX_DEMO_DEFS=NET`) on the C64U, UCI switched on live
+(not saved, off again afterwards), against `relay.py --players 2 --steps
+1500` and `fakeplayer.py --no-sums` on the PC, over the LAN:
+
+- The C64U joined, started on the relay's START and played all 1500
+  steps at 25 a second, the display at 60 fps throughout. It held every
+  step, was at most 4 steps behind the relay, and sent a checksum every
+  25 steps (60 in all).
+- The REPLAY build of that session (`ARENA_REPLAY=<log>.replay
+  ARENA_SLOT=1`) in VICE says "REPLAY OK, SUMS 003C" on PAL and on NTSC:
+  every checksum the C64U reported matches VICE's. With one logged
+  checksum altered (step 700), it says "REPLAY DIFFERS AT 02BC".
+
+Two bugs found on the way:
+
+- `game_clear` cleared whole pages, 512 bytes for a 366-byte state, so
+  on START it also wiped the network's variables after the state: the
+  socket's handle became 0 and every WRITE failed ("12,SEND ERROR"), and
+  the relay dropped the C64U after 3 s. It now clears exactly the state.
+- OPEN_UDP as the first command answered "21,UNKNOWN COMMAND" on every
+  try, after a reset by `run_prg`; it worked when the M0 probe, which
+  sends IDENTIFY first, had run just before. The NET build now sends
+  IDENTIFY before OPEN_UDP and opens with up to three tries; with that it
+  joined at once. Why the first command fails is not known yet (a stale
+  byte in the command buffer would fit: target 3, command 3 is unknown).
+
+Still to do for M3: two C64s with VIC-X and UCI in one game. The C64U is
+the only such machine (the Elite has no VIC-X, the MiSTer and VICE no
+UCI), so the second needs UCI networking in the VICE fork or a VIC-X
+core on the Elite.
+
 ## 3. Gameplay (first version)
 
 - 2-4 players, deathmatch: first to 10 kills, or 3 minutes.
@@ -310,7 +343,7 @@ bullets on a line. No sound yet.
 | M0b | The CPU's freedom while a READ waits: start one, count loop passes until it ends | |
 | M1 | The relay in Python: slots, seed, step packets, checksums, logging, a scripted fake player | done: `arena/`, section 1.7 |
 | M2 | Single-player arena: scrolling, ships, bullets, software hits, HUD | done: VICE and the C64U (section 2.1); joystick play still to try |
-| M3 | Two players in lockstep on a LAN | C64U against the Elite, no drift in 10 minutes |
+| M3 | Two players in lockstep on a LAN | first half done: the C64U against a scripted PC player through the relay, 1500 steps, every checksum matching VICE (section 2.2); C64U against a second C64 still to do |
 | M4 | Four players, a lobby, dropped players, checksum alarms | |
 | M5 | Over the internet, with the input buffer tuned | |
 

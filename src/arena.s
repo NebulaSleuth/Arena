@@ -217,21 +217,15 @@ main:
 ; game_clear: the whole game state from zero (RAM after power-on differs
 ; between machines, and lockstep needs every byte alike); then a caller sets
 ; rng, present and bots and calls new_round
-game_clear:
-        lda #<state_start
-        sta sp
-        lda #>state_start
-        sta sp + 1
-        ldx #>(state_end - state_start) + 1
-        ldy #0
-        tya
-:       sta (sp),y
-        iny
-        bne :-
-        inc sp + 1
-        dex
+game_clear:                             ; exactly the state: the network's
+        ldx #0                          ; variables follow it (whole pages
+        txa                             ; once wiped the socket's handle)
+:       sta state_start,x               ; two 256-byte runs that overlap
+        sta state_end - 256,x
+        inx
         bne :-
         rts
+.assert state_end - state_start >= 256 && state_end - state_start <= 512, error, "game_clear: state size"
 
 start_irq:
         ; the raster interrupt, through the KERNAL's vector
@@ -1604,7 +1598,15 @@ net_init:
         bne :-
         dey
         bne :-
-:       ldx #<c_open
+:       ldx #<c_ident                   ; IDENTIFY first, as the M0 probe does
+        ldy #>c_ident
+        jsr uci_issue
+:       jsr uci_ready
+        bcc :-
+        jsr uci_collect
+        lda #3                          ; open, up to three tries (the first
+        sta t2                          ; command after UCI was switched on
+@open:  ldx #<c_open                    ; failed once on the C64U)
         ldy #>c_open
         jsr uci_issue
 :       jsr uci_ready
@@ -1612,10 +1614,19 @@ net_init:
         jsr uci_collect
         lda sbuf
         cmp #'0'
-        bne @fail
+        bne @retry
         lda sbuf + 1
         cmp #'0'
-        bne @fail
+        beq @opened
+@retry: dec t2
+        beq @fail
+        lda #CT_ABORT | CT_CLRERR
+        sta UCI_CTRL
+:       lda UCI_CTRL
+        and #ST_STATE
+        bne :-
+        beq @open
+@opened:
         lda rbuf
         sta handle
         ldx #RING - 1                   ; no step held
@@ -2437,6 +2448,7 @@ wins_text:  .byte $10, $0C, $01, $19, $05, $12, $20, $31, $20, $17, $09, $0E, $1
         .endrepeat
         .byte 0
 .endmacro
+c_ident:    .byte 2, NET_T, $01
 c_open:     .byte c_open_end - c_open - 1, NET_T, N_UDP, <RELAY_PORT, >RELAY_PORT
             .byte RELAY_HOST, 0
 c_open_end:
@@ -2463,7 +2475,7 @@ m_ended:    SC "THE RELAY ENDED THE GAME"
         .byte 0
 .endmacro
 m_rok:      SC "REPLAY OK, SUMS"
-m_rdiff:    SC "REPLAY DIFFERS AT"
+m_rdiff:    SC "REPLAY DIFFERS AT "
 .endif
 
 .bss
