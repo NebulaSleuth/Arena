@@ -331,6 +331,65 @@ the only such machine (the Elite has no VIC-X, the MiSTer and VICE no
 UCI), so the second needs UCI networking in the VICE fork or a VIC-X
 core on the Elite.
 
+### 2.3 The stock C64 version and the launcher (2026-12-07)
+
+So a machine without VIC-X (the Elite) can play the C64U, the game is
+split from its display:
+
+- `demos/arena_core.inc`: everything that decides the game (state, step,
+  bots, checksum, network, replay, score line). The display file gives it
+  `SOLID_RAM`, `HUD_SCR` and, for REPLAY, `REPLAY_RAM` and `REPLAY_LOAD`.
+- `demos/arena.s`: the VIC-X display, unchanged in behaviour (AUTOPLAY
+  checksum 69FE at step 1500, the C64U session's replay OK).
+- `demos/arena64.s`: the VIC-II display, built by `demos/arena64_build.py`
+  into `build/arena64/arena64.prg` (17 KB, no REU). VIC bank 2: the score
+  line's screen at $8000 in the ROM font, two playfield screens at
+  $8400/$8800 (double-buffered), multicolour characters at $A000 (2x2 per
+  16-pixel cell, 195 cell types, 118 characters, colours from a best fit:
+  black, dark grey, grey, yellow), 16 ship headings as multicolour sprites
+  and 4 explosion frames at $A800, the solid map at $9000 under the ROM's
+  image. A raster interrupt switches to the playfield late in line 66
+  (yscroll there is the vertical fine scroll; the lines before the first
+  character row show the idle byte, black) and back at line 251. A
+  camera move by one character copies the shown screen into the other
+  shifted (one 920-byte copy) and draws the new row and column; a jump
+  redraws it all. Bullets are characters (2x2 pixels, 16 positions),
+  drawn into the screen to show and taken off before the next frame.
+  Codes $00-$3F are blank: the score line's last pixel row is drawn with
+  the playfield's characters.
+- Checked in VICE: AUTOPLAY gives SUM 69FE at step 1500 on PAL (50 fps)
+  and NTSC (60 fps), the same as the VIC-X build; the REPLAY build of the
+  C64U's networked session (2.2) says "REPLAY OK, SUMS 003C": the stock
+  version agrees with every checksum the VIC-X C64U reported. One bug on
+  the way: `bullets_off` lost its count to `screen_of` (which uses X) and
+  restored 255 "bullets" through garbage pointers, over the program.
+- `demos/arena_boot.s`, ARENA: unlocks VIC-X and reads $D040-$D041 ("VX";
+  on a stock VIC-II they mirror sprite 0's position, set to 0 first),
+  then loads and runs ARENA-X or ARENA-64 from the same drive.
+  `arena64_build.py --disk` writes `build/arena-both.d64`: ARENA, ARENA-X,
+  ARENA.DAT, ARENA-64, all with the same VICX_DEMO_DEFS (NET for a network
+  disk). In VICE the disk starts ARENA-64 on a stock C64 and ARENA-X (which
+  then loads its data) with VIC-X.
+
+### 2.4 M3: the C64U against the Elite (2026-12-07)
+
+The C64U running the VIC-X NET build (UCI on, live) and the Elite running
+the stock NET build (Cartridge set to none, live; Epyx FastLoad put back
+after), through `relay.py --players 2 --steps 3000` on this PC. The Elite
+joined first (player 1), the C64U second; the relay started them together.
+Both played all 3000 steps (2 minutes) at 60 fps, the step counters within
+two steps of each other at every look, the same clock and the same kill on
+both score lines. The relay got 120 checksums from each, every pair equal:
+0 desyncs. Each was at most 3-4 steps behind the relay. At step 3000 the
+relay ended the game; the Elite showed "THE RELAY ENDED THE GAME", the
+C64U stopped at step 3000 without the message: its END datagram was
+lost, and END was sent once. The relay now sends it 10 times, 0.2 s apart
+(`END_REPEATS`, `END_EVERY`), and the tests check that every player that
+stayed got it (with 20% loss a single END missed one of four players
+more than half the time). The desync and leave tests also take each
+player's slot from the relay now; they assumed P1 got slot 1, but slots go
+in the order HELLOs arrive, and once in a while they arrived out of order.
+
 ## 3. Gameplay (first version)
 
 - 2-4 players, deathmatch: first to 10 kills, or 3 minutes.
@@ -360,7 +419,7 @@ core on the Elite.
 | M0b | The CPU's freedom while a READ waits: start one, count loop passes until it ends | |
 | M1 | The relay in Python: slots, seed, step packets, checksums, logging, a scripted fake player | done: `arena/`, section 1.7 |
 | M2 | Single-player arena: scrolling, ships, bullets, software hits, HUD | done: VICE and the C64U (section 2.1); joystick play still to try |
-| M3 | Two players in lockstep on a LAN | first half done: the C64U against a scripted PC player through the relay, 1500 steps, every checksum matching VICE (section 2.2); C64U against a second C64 still to do |
+| M3 | Two players in lockstep on a LAN | done: the C64U (VIC-X) against the Elite (stock C64 version), 3000 steps, 0 desyncs (2.4); before that the C64U against a scripted PC player through the relay, 1500 steps, every checksum matching VICE (section 2.2); C64U against a second C64 still to do |
 | M4 | Four players, a lobby, dropped players, checksum alarms | |
 | M5 | Over the internet, with the input buffer tuned | |
 
