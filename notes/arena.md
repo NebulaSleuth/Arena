@@ -1,0 +1,321 @@
+# Arena: a networked multiplayer shooter for VIC-X v1
+
+Design draft, 2026-12-06. Nothing is built yet. Working name "Arena"; the
+game needs a name of its own (not a nod to an existing game).
+
+2-4 players fly ships around a wrapping arena, each machine following its own
+ship, over the network. It uses only v1 features, sized for the smallest
+build (the TRX64-based Ultimate core: 64 sprites, 16 per line), so it runs on
+VICE, the MiSTer and the Ultimates.
+
+## 1. Network
+
+### 1.1 What the Ultimate offers
+
+The Ultimate Command Interface (`$DF1C-$DF1F`, the same registers
+`demos/lib/uci.inc` uses) has a network target, `$03`. From the UCI
+documentation (network target page at 1541u-documentation.readthedocs.io)
+and, for the C64U's TRX64-based core, its source
+(`TRX64-Ultimate-vicx/software/trx64u/uci/network_target.cc`, Gideon's
+network target as the core carries it):
+
+| Code | Command | Parameters | Reply |
+|------|---------|------------|-------|
+| `$01` | IDENTIFY | | ID string |
+| `$02` | GET_INTERFACE_COUNT | | 1 byte |
+| `$05` | GET_IPADDR | interface | IP, netmask, gateway (12 bytes) |
+| `$07` | OPEN_TCP | port (LSB, MSB), host string, `$00` | socket handle |
+| `$08` | OPEN_UDP | as OPEN_TCP | socket handle |
+| `$09` | CLOSE_SOCKET | handle | |
+| `$0A` | OPEN_UDP_LOCAL | remote port, local port, host | handle, local port |
+| `$10` | READ_SOCKET | handle, length (LSB, MSB) | count (2 bytes), data |
+| `$11` | WRITE_SOCKET | handle, data | count sent (2 bytes) |
+
+- No command listens for or accepts connections, so a C64 cannot host and
+  a relay is needed (section 1.2).
+- READ_SOCKET with nothing waiting waits 40 ms (the socket's receive
+  timeout, set at open), then answers `02,NO DATA: 11` with a count of
+  `$FFFF`. A closed TCP connection answers `01,CONNECTION CLOSED BY HOST`.
+- A read takes at most 1472 bytes (one UDP datagram); a reply block holds
+  895, larger replies come in several blocks. A UDP read takes one
+  datagram; a datagram larger than the read is cut, with
+  `04,DATAGRAM TRUNCATED`.
+- OPEN_UDP_LOCAL needs newer Ultimate firmware; the TRX64 core does not
+  have it (`21,UNKNOWN COMMAND`). A UDP socket receives only from its
+  remote host and port.
+- On the TRX64 core the interface is off by default: its setting "Command
+  Interface (UCI)" (category Ultimate) must be Enabled, and it is off while
+  a cartridge is in the port. The game has to say so when `$DF1D` does not
+  read `$C9`.
+
+### 1.1.1 Measured (M0, 2026-12-07)
+
+`tests/hw/net_probe.s` and `run_net_probe.py`, on the C64U (TRX64 VIC-X core
+0.1.2-eth, NTSC, Ethernet), against an echo server on a PC on the same LAN:
+
+| What | Result |
+|------|--------|
+| ID, IDENTIFY, interfaces, address | `$C9`, "ULTIMATE-II NETWORK INTERFACE V1.0", 2, the board's address |
+| OPEN_TCP, OPEN_UDP, CLOSE | OK |
+| READ with nothing there | 40.2 ms, `02,NO DATA: 11` |
+| WRITE of 2 bytes | 0.83-2.22 ms, median 1.03 |
+| TCP round trip, 2 bytes (WRITE, then READ) | 32 of 32, 2.0-3.4 ms, median 2.4, one READ each |
+| UDP round trip, 2 bytes | 32 of 32, 2.0-7.6 ms, median 2.3, one READ each |
+| TCP, 200 bytes out and back | all right, 23.9 ms |
+| OPEN_UDP_LOCAL | `21,UNKNOWN COMMAND` |
+
+What it means for the game:
+
+- A step's traffic (one WRITE, one READ with data waiting) costs about
+  2 ms of a 20 ms PAL frame. The network is not the bottleneck on a LAN.
+- A READ must never be issued when nothing may have arrived and the CPU
+  waits for it: 40 ms is two frames. Either read only after the relay's
+  packet is due, or start the READ and leave it running while the frame is
+  drawn, collecting the reply in a later frame. The core's UCI holds the
+  CPU only on a program's explicit freeze request (`uci_unit.vhd`), so the
+  CPU should keep running while a command is busy; the probe waits on the
+  busy bit and does not show this. Check it (M0b).
+- Not measured yet: the Ultimate 64 Elite (it was off the network), a
+  PAL machine, and Wi-Fi. A PC's firewall must let the relay's ports in
+  (the first runs failed with `11,ERROR ON CONNECT` until it did).
+
+### 1.2 Topology: a relay server
+
+A small Python relay (`arena/relay.py`) runs on a PC. Every C64 sends to it
+over UDP, so there is no port forwarding and no NAT trouble. UDP rather
+than TCP: a READ takes one datagram, which is one message, and a lost
+packet only delays a step, where TCP would hold back every later one until
+it is resent. The relay also logs the session and writes a replay. Direct
+UDP between two Ultimates (OPEN_UDP_LOCAL) is not possible on the TRX64
+core.
+
+### 1.3 Lockstep, with the relay as the clock
+
+- The game runs 25 steps a second (one every 40 ms, every second PAL frame).
+- Each step, each C64 sends its joystick byte and the first step it does
+  not hold yet (INPUT, section 1.6).
+- At each tick the relay makes the next step from every player's most
+  recent input. A late input just lands in a later step, so one slow
+  player never stalls the others, and the relay's step is final, so
+  everyone stays in step.
+- Each tick a player gets every step from the one it asks for to the
+  newest (at most 16 a packet), so a lost packet costs a late step, not a
+  hole.
+- Each C64 runs a step when its packet arrives, with 1-2 steps buffered
+  against jitter. The relay sets the pace, so PAL and NTSC machines can
+  play together.
+- About once a second each machine sends a checksum of its game state; a
+  mismatch means two machines drifted apart (a determinism bug).
+- At the start the relay hands out player slots and the random seed.
+
+Bandwidth is tiny: 8 bytes a step up and 9 down when nothing was lost,
+about 200 and 225 bytes a second at 25 steps, plus UDP/IP headers.
+
+### 1.4 Determinism
+
+Everything that affects the game must give the same result on every
+machine:
+
+- Fixed-point integer maths only, one shared random generator seeded by the
+  relay.
+- **Hits are checked in software (boxes), never from the hardware collision
+  list.** Each machine's camera follows its own ship, so each draws, and
+  only reports collisions for, the sprites on its own screen, and the
+  per-line sprite limit can drop different sprites on different machines.
+  Hardware collisions may drive effects that change nothing in the game
+  (screen shake, sparks).
+- Nothing in the game logic depends on frame timing, raster position, the
+  frame rate or the machine (PAL/NTSC, sprite count).
+
+### 1.5 Development without hardware
+
+The tests and demos run in headless VICE, and the VICE fork has no UCI
+networking. Two ways:
+
+- **Add the network target to vice-vicx (preferred):** the same game code
+  runs everywhere, and scripted multi-instance tests become possible.
+- **An RS-232 layer:** the game talks through `net_send`/`net_poll`, over
+  UCI on an Ultimate and an emulated RS-232 cartridge in VICE (which can
+  connect it to a TCP port) and on the MiSTer.
+
+Not decided yet.
+
+### 1.6 The protocol (M1)
+
+`arena/protocol.py` has the encoding. UDP, one message per datagram,
+little-endian, the first byte an ASCII letter. Steps are counted from 0 at
+START and sent as their low 16 bits; each side takes the nearest step with
+those bits.
+
+| | Message | Bytes after the type |
+|-|---------|----------------------|
+| C64 to relay | `H` HELLO | version (1), name (8, padded with `$00`) |
+| | `I` INPUT | next step wanted (2), joystick (1), checksum's step (2, `$FFFF` none), checksum (2) |
+| | `B` BYE | |
+| relay to C64 | `W` WELCOME | version, slot (0-3), max players |
+| | `R` REFUSED | reason: 1 full, 2 version, 3 game running |
+| | `L` LOBBY | players present (mask), players needed |
+| | `S` START | seed (4), players (mask), step rate (Hz), input delay (steps), your slot |
+| | `T` STEPS | first step (2), count (1), players (1), then count x players joystick bytes |
+| | `D` DESYNC | step (2), slots whose checksum differs from the majority (mask) |
+| | `E` END | reason: 1 relay stopped, 2 round over |
+
+- **Joining:** a C64 sends HELLO until WELCOME (or START) comes. When the
+  relay has `--players`, it sends START, and resends it each tick to a
+  player until that player's first INPUT arrives.
+- **Joystick byte:** bits 0-4 up, down, left, right, fire; bit 7 is never
+  set by a player, so `$FF` (ABSENT) can mean "this player has left".
+- **Leaving:** a player silent for `--drop` seconds (3), or one that sends
+  BYE, is ABSENT from the next step on. Every machine sees the leave at the
+  same step, as part of the step data.
+- **Checksums:** a C64 reports the checksum after every 25th step (steps
+  0, 25, 50, ...) in each INPUT until the next one. When every player
+  present at that step has reported, the relay compares them, and on a
+  difference logs it and sends DESYNC.
+- **Logs:** `arena/logs/arena-<time>.log` (JSON lines: joins, start,
+  leaves, desyncs, a line per player at the end with how far behind it ever
+  was and its packet counts) and `.replay` (the START values, then each
+  step's row in hex).
+- **Windows:** a datagram to a player whose socket has gone (a C64 that
+  reset) comes back as "port unreachable", Windows reports that on the
+  relay's socket, and Python's Windows event loop then stops reading it.
+  The relay turns that report off (`SIO_UDP_CONNRESET`); without it, one
+  player leaving left the relay deaf to the others (found by the leave
+  test).
+
+### 1.7 Tested (M1, 2026-12-07)
+
+`arena/test_relay.py` runs the relay and `arena/fakeplayer.py` players
+(the same protocol, with a 16-bit stand-in for the game's step) over UDP on
+this PC at 200 steps a second, with packets dropped both ways and delayed:
+
+| Test | Players, steps | Loss, jitter | Checks | Result |
+|------|----------------|--------------|--------|--------|
+| two_clean | 2, 1000 | none | every player applied exactly the relay's steps; checksums agree; no desync | pass |
+| two_lossy | 2, 1000 | 10 %, 20 ms | the same | pass |
+| four_lossy | 4, 1000 | 20 %, 30 ms | the same | pass |
+| desync_found | 3, 600 | 5 % | one player changes its state at step 300: DESYNC at step 300 naming slot 1, players told | pass |
+| leave | 3, 800 | 5 % | one player stops at step 300: ABSENT from one step on for good, the others stay in step | pass |
+
+Also run as separate processes at the real 25 steps a second (relay and two
+`fakeplayer.py`, 10 % loss, 250 steps): both applied all 250 steps with
+the same checksum, and the relay's log showed neither more than 4 steps
+behind. Not yet run with a real C64 (that needs the game's network code,
+M3).
+
+## 2. World and graphics
+
+- **World:** a 64x64 map of 16x16 tiles, 1024x1024 pixels. Sprite X and Y
+  wrap at 1024 too, so a sprite's screen position is its world position
+  minus the camera in 10 bits, and the arena wraps on every side, sprites
+  included, at no cost.
+- **Layer 1:** a slow-scrolling nebula or starfield, the back of the
+  parallax.
+- **Layer 0:** the arena: walls, asteroids and bumpers that block shots,
+  with transparent tiles showing the nebula through.
+- **Window:** 320x200 to start; the wide window is an option later.
+- **HUD:** a line of VIC-II text in front: scores, connection delay, time
+  left.
+- **Updates:** as in `demos/bullets.s`, the CPU builds the sprite table in
+  C64 RAM during a frame and DMA copies it to VRAM after the display window;
+  both layers' scroll registers are set at the same time.
+
+Sprite budget (64 entries, 16 per line):
+
+| Use | Sprites |
+|-----|---------|
+| 4 ships, 24x24, 16 headings from 5 images plus flips | 4 |
+| Bullets, 8 per player | 32 |
+| Explosions and power-ups | about 12 |
+| Edge arrows pointing at off-screen players | 3 |
+| Spare | about 13 |
+
+### 2.1 Built (M2, 2026-12-07)
+
+`demos/arena.s`, built by `demos/build.py arena` like the demos (REU
+image, disk image with its loader, `--check`). The art is drawn by
+`tools/gen_arena.py` (needs Pillow; its PNGs and `arena.json` are
+committed in `demos/art/`); `build.py` recolours the ship's trim into the
+four players' palette banks and writes the solid map and the per-heading
+tables.
+
+- **VRAM:** star tiles 24 KB (768 4-bit 8x8 tiles, the 512x512 field built
+  from repeated stamps so it fits under the 1024-tile limit), arena tiles
+  4.3 KB (17 tiles), two 8 KB maps, sprites 4.7 KB: 55 KB of XRAM in all.
+- **Palette:** 0-15 the VIC-II's, bank 1 the stars, banks 2-5 the ships
+  (the same pixels in four colours), 6 bullets, 7 explosions, 128-255 the
+  arena.
+- **Sprites:** 40 entries (ships, explosions, 32 bullets), so a 64-sprite
+  build has room; off-screen ones are switched off, which keeps them out
+  of the per-line count.
+- **Step:** 25 a second, every second frame; all state in one block
+  (`state_start`-`state_end`, 362 bytes), cleared at start, with
+  `state_sum` over it. Bots fill the slots without a player; in M3 the
+  relay's bytes replace the joystick and the bots.
+- **Display:** the frame after a step draws the ships halfway between
+  their old and new positions, so 25 steps look like 50 frames.
+- **Score line:** text rows 0-1, through a raster interrupt (the layers
+  and sprites off above line 65).
+
+Checked in headless VICE: 50 frames a second (the demo's own FPS readout)
+with four ships and the bots' bullets. Built with
+`VICX_DEMO_DEFS="AUTOPLAY SEED=$1234"` (all four slots bots, a fixed seed),
+PAL and NTSC show the same checksum at step 1500 (FC48 with the first,
+stick-direction controls; the rotate-and-thrust controls change it), though NTSC runs
+the steps at 30 a second: the step depends on nothing but its state and
+inputs. That check found one bug: the state was not cleared at start,
+and RAM after power-on differs between machines.
+
+On the C64U (TRX64 VIC-X core 0.1.2-eth, NTSC, REU 16 MB; 2026-12-07):
+`reu.load` of arena.reu and `run_prg`, then read over REST for 20 s. The
+score line showed FPS 60 (every NTSC frame drawn), the steps ran at 30 a
+second, the bots flew, scored and respawned. The game's VIC-X picture
+cannot be captured over the network (the core has no video stream), so
+how it looks is for the TV.
+
+NTSC runs the steps a fifth faster than PAL (every second frame), so ships,
+bullets and the round clock are faster there. In M3 the relay sets the
+step rate, which ends that.
+
+Not checked yet: playing it with a joystick (headless VICE has none), the
+MiSTer, and the 16-sprites-a-line limit of the TRX64 core with many
+bullets on a line. No sound yet.
+
+## 3. Gameplay (first version)
+
+- 2-4 players, deathmatch: first to 10 kills, or 3 minutes.
+- Joystick: left and right turn the ship (16 headings: a tap turns one
+  at once, holding turns one every TURN_STEPS = 2 steps, a full turn in
+  1.3 s; one a step was too fast on the C64U), up thrusts where it points, down brakes (four
+  times the drag), fire shoots the way the ship faces. The first version
+  flew towards the stick's direction; on the C64U that felt wrong
+  (2026-12-07), so it is rotate-and-thrust now. Bots still pick a stick
+  direction and turn it into these controls. Holding fire to charge a
+  stronger shot: not yet.
+- Collisions (fixed 2026-12-07 after play on the C64U): a ship tests nine
+  points against the solid map, its corners, edge middles and centre
+  (BODY_R 9 px); with the corners alone, 18 px apart, it flew through
+  one-cell (16 px) rocks. A bullet hits within HIT_R = 12 px on each axis
+  (was 10; the ship is drawn about 28 px across, so bullets crossed its
+  wings). With these, the AUTOPLAY checksum at step 1500 is 69FE on PAL
+  and NTSC.
+- Respawn at the spawn point farthest from the other players.
+- Power-ups (spread shot, shield, speed), placed from the shared seed.
+
+## 4. Milestones
+
+| | What | Done when |
+|-|------|-----------|
+| M0 | `tests/hw/net_probe.s`: open, write, read and time TCP and UDP sockets against a Python echo server | works on the C64U (section 1.1.1); the Elite still to run |
+| M0b | The CPU's freedom while a READ waits: start one, count loop passes until it ends | |
+| M1 | The relay in Python: slots, seed, step packets, checksums, logging, a scripted fake player | done: `arena/`, section 1.7 |
+| M2 | Single-player arena: scrolling, ships, bullets, software hits, HUD | done: VICE and the C64U (section 2.1); joystick play still to try |
+| M3 | Two players in lockstep on a LAN | C64U against the Elite, no drift in 10 minutes |
+| M4 | Four players, a lobby, dropped players, checksum alarms | |
+| M5 | Over the internet, with the input buffer tuned | |
+
+## 5. Open decisions
+
+- Target 2 or 4 players (planned for 4, tested with 2).
+- The VICE path (section 1.5).
+- A name.
