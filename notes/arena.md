@@ -75,8 +75,25 @@ What it means for the game:
   CPU only on a program's explicit freeze request (`uci_unit.vhd`), so the
   CPU should keep running while a command is busy; the probe waits on the
   busy bit and does not show this. Check it (M0b).
-- Not measured yet: the Ultimate 64 Elite (it was off the network), a
-  PAL machine, and Wi-Fi. A PC's firewall must let the relay's ports in
+- The Ultimate 64 Elite (192.168.1.151, firmware 3.15a, core 1.50),
+  2026-12-07: works as on the C64U once no cartridge is selected. TCP
+  and UDP 32/32 echoes, round trips 2.0-2.2 ms median, WRITE 1.0 ms, an
+  empty READ 37 ms. OPEN_UDP_LOCAL is unknown here too.
+- The Elite had the Epyx FastLoad cartridge selected, and with it the
+  command interface vanishes about 2 s after a program starts: the ID
+  register at $DF1C reads $00 instead of $C9 and every command after
+  that "fails" (the first probe run: reads in 0.35 ms with the error bit,
+  WRITEs that never arrive). `tests/hw/net_diag.s` (run by
+  `run_net_diag.py`, which logs the control register through each
+  handshake) showed it: everything works for the first ~2 s, a READ
+  after a 1.5 s pause gets no answer, and after a 4 s wait at start the
+  ID is already $00. The Epyx cartridge's ROM sits in I/O2 ($DF00-$DFFF,
+  where UCI is) and switches off by a timer (`epyx_timer` in the
+  firmware's `slot_slave.vhd`). With Cartridge set to none (live, not
+  saved, put back afterwards), all of it works. So: a networked program
+  on an Ultimate needs no cartridge selected (or one that leaves I/O2
+  alone), and should check the ID register before it trusts UCI.
+- Not measured yet: a PAL machine, and Wi-Fi. A PC's firewall must let the relay's ports in
   (the first runs failed with `11,ERROR ON CONNECT` until it did).
 
 ### 1.2 Topology: a relay server
@@ -339,7 +356,7 @@ core on the Elite.
 
 | | What | Done when |
 |-|------|-----------|
-| M0 | `tests/hw/net_probe.s`: open, write, read and time TCP and UDP sockets against a Python echo server | works on the C64U (section 1.1.1); the Elite still to run |
+| M0 | `tests/hw/net_probe.s`: open, write, read and time TCP and UDP sockets against a Python echo server | works on the C64U and on the Elite with no cartridge selected (section 1.1.1) |
 | M0b | The CPU's freedom while a READ waits: start one, count loop passes until it ends | |
 | M1 | The relay in Python: slots, seed, step packets, checksums, logging, a scripted fake player | done: `arena/`, section 1.7 |
 | M2 | Single-player arena: scrolling, ships, bullets, software hits, HUD | done: VICE and the C64U (section 2.1); joystick play still to try |
