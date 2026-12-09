@@ -420,11 +420,153 @@ in the order HELLOs arrive, and once in a while they arrived out of order.
 | M1 | The relay in Python: slots, seed, step packets, checksums, logging, a scripted fake player | done: `arena/`, section 1.7 |
 | M2 | Single-player arena: scrolling, ships, bullets, software hits, HUD | done: VICE and the C64U (section 2.1); joystick play still to try |
 | M3 | Two players in lockstep on a LAN | done: the C64U (VIC-X) against the Elite (stock C64 version), 3000 steps, 0 desyncs (2.4); before that the C64U against a scripted PC player through the relay, 1500 steps, every checksum matching VICE (section 2.2); C64U against a second C64 still to do |
-| M4 | Four players, a lobby, dropped players, checksum alarms | |
-| M5 | Over the internet, with the input buffer tuned | |
+| M4 | The lobby server on the LAN: quick match and groups, names in the lobby, the 20 s countdown, results (section 6) | done: 11 relay tests; the C64U and the Elite through lobby, countdown, a round, results and back, twice (6.9) |
+| M5 | Names with tokens, statistics, the leaderboard (section 6) | |
+| M6 | The menus on both versions: QUICK MATCH, JOIN GROUP, PRACTICE, LEADERBOARD, NAME, INFORMATION; name entry; ARENA.CFG (section 6) | |
+| M7 | The relay on a cloud VPS, over the internet, with the input delay set from each player's round trip (section 6) | |
 
 ## 5. Open decisions
 
 - Target 2 or 4 players (planned for 4, tested with 2).
 - The VICE path (section 1.5).
 - A name.
+
+## 6. Online play (design, 2026-12-08)
+
+Decided with the user: the relay on a cloud VPS; a match is one round;
+a name is protected by a token saved on disk; players meet by QUICK MATCH
+or a group code.
+
+### 6.1 The host
+
+Changed 2026-12-08: the relay runs in a VM on the user's PC, reached from
+the internet through a port forward on the router (UDP 6465 to the VM);
+`nebulasleuth.com` already points at that network. (Checked 2026-12-08: the domain's DNS is at GoDaddy; `www` is a CNAME
+for `nebulasleuth.dyndns-ip.com`, a Dyn dynamic host that matched the
+network's public address; the bare domain points at GoDaddy's forwarding.)
+The relay gets a name of its own, `arena.nebulasleuth.com`, a CNAME for
+the same Dyn host so it follows the address, and the games carry that name, not an
+address and not `www`: OPEN_UDP takes a name and the Ultimate looks it up
+each time a game connects (`gethostbyname_r` in `network_target.cc`). To
+move the relay later (a cloud VM, another machine), copy the relay and its
+statistics database there and point that one DNS record at the new
+address: no disk changes, and the web site is not affected. In the VM the
+relay runs as a service, Python 3 as now, one process for every lobby and
+game; statistics in SQLite beside it. UDP from a player behind a home
+router works without forwarding on the player's side: the C64 sends first
+and the replies come back the same way.
+
+### 6.2 Names and tokens
+
+A name is 1-8 characters, A-Z, 0-9 and "-". The first time a name is used
+the C64 asks the server to register it; the server answers with an 8-byte
+random token (or "taken"). The game saves name and token to `ARENA.CFG` on
+its own disk and sends both in every HELLO after; the server keeps a hash
+of the token, never the token. If the disk cannot be written (protected,
+or an image the Ultimate will not write), the player plays as a guest:
+the game says so, and no statistics are kept. No other personal data.
+
+### 6.3 Finding a match
+
+- QUICK MATCH: the first public lobby that has room and has not started,
+  else a new one.
+- JOIN GROUP: a 4-character code; the first player to use it opens a
+  private lobby under it, friends join with the same code.
+- In a lobby every player sees the group (or PUBLIC), the names present
+  and the state: WAITING FOR PLAYERS with one; when a second arrives a
+  20-second countdown starts for all, more can join up to four; at 0 (or
+  as soon as four are in) the game starts. The countdown does not restart
+  for a third or fourth player. A player who leaves the lobby frees the
+  place; with one player left the countdown stops.
+- A player who arrives while a lobby plays gets another lobby (QUICK
+  MATCH) or waits in the group's queue for the next match.
+
+### 6.4 The match and its result
+
+One round, as the game plays it now: first to 10 kills or 3 minutes. Then
+each C64 sends RESULT: every slot's kills and deaths, the winner and the
+final checksum. The players are in lockstep and their checksums have been
+compared every 25 steps, so the results agree; the server records a
+match when the players still in it agree, and records nothing when they
+do not (and logs it). A player who leaves during the match gets the match
+and its deaths, not a win. After the round: a results screen with the
+names, then back to the lobby (same group or a new quick match).
+
+The game state needs deaths per slot (only kills are kept now); adding
+them changes the checksums, which is fine: both versions share the core.
+
+### 6.5 Statistics and the leaderboard
+
+Per name: matches, wins, kills, deaths, time played, first and last
+played. The leaderboard ranks by wins, then kills; the C64 asks for a page
+of 10 and gets one datagram (rank, name, wins, kills, matches, under 250
+bytes) plus its own line. A web page from the same database is optional.
+
+### 6.6 On the C64: the menus
+
+As in the racer and shooter: a framed menu over the game playing itself
+(bots), joystick up and down, fire to choose:
+
+- QUICK MATCH, JOIN GROUP (enter the code), PRACTICE (against bots, no
+  network), LEADERBOARD (pages), NAME (enter or change; a letter picker
+  for the joystick, the keyboard too), INFORMATION (controls, the server).
+- Then the lobby screen (group, names, countdown), the game, the results
+  screen, the lobby again.
+
+Both versions get the same menus; the text and logic go into the shared
+core, each display draws the frame its own way. Without the command
+interface (or with Epyx FastLoad selected on an Ultimate, section 1.1.1)
+the network entries say why and PRACTICE still works.
+
+### 6.7 Over the internet
+
+- The input delay (now a fixed 2 steps, 80 ms) follows the players: the
+  server measures each one's round trip from its INPUTs and sets the
+  delay for the match from the slowest, up to 8 steps (320 ms).
+- Loss is handled as now (steps resent until acknowledged).
+- The server checks every datagram's size and fields, limits datagrams per
+  address, accepts names only from the allowed characters, and drops
+  lobbies and games that go silent.
+
+### 6.8 Protocol version 2
+
+New or changed: HELLO (version 2, name, token, QUICK or a group code);
+REGISTER and its answer (token or TAKEN); LOBBY (group, names, state,
+seconds left); START (adds the names and the delay); RESULT (per slot
+kills and deaths, winner, checksum); LEADERBOARD request and page. The
+step and checksum messages stay as they are.
+
+### 6.9 M4 built (2026-12-08)
+
+- `arena/protocol.py` version 2 (6.8, without REGISTER and LEADERBOARD:
+  M5). `arena/relay.py` is now the lobby server: lobbies keyed by group
+  ("" public), the countdown from the second player (`--countdown`, 20 s;
+  not restarted by a third or fourth; four start at once; under two it
+  stops), and each match a `Game` (the lockstep of M1-M3) on the same
+  socket. A match ends when the players' RESULTs agree (END 2), when they
+  differ (END 3, logged), after 4 minutes (END 4), or when everyone has
+  left. Then the players' next HELLO takes them to a lobby. A server log
+  (`arena-<time>-server.log`) and per game a log and replay
+  (`arena-<time>-g<n>.log/.replay`, the format build.py's REPLAY reads).
+- `arena/fakeplayer.py`: group, RESULT at a step, several matches.
+  `arena/test_relay.py`: the five lockstep tests through a lobby, and
+  countdown, groups, lobby_leave, result_ends, rejoin, late_joiner: 11 of
+  11 pass.
+- The C64 (both versions, `arena_core.inc`): HELLO version 2 with the
+  name and group from the build (`ARENA_NAME`, `ARENA_GROUP`, until M6's
+  menus ask); in a lobby the score line lists the names in the players'
+  colours and row 1 says WAITING FOR PLAYERS or STARTING IN nn, and PUBLIC
+  or the group; when the round ends it keeps the step, winner and kills and
+  sends RESULT between its INPUTs until END; then 5 s of results (the names
+  with their kills, "<name> WINS!"), and a new lobby with a fresh HELLO on
+  the same socket. `ROUND_MIN` can be set by a build (1 for tests).
+- On hardware: the Elite (ARENA-64 "ELITE") and the C64U (ARENA-X "C64U"),
+  one-minute rounds, quick match. Lobby with both names, the countdown,
+  1500 steps in lockstep (0 desyncs), both RESULTs equal, END, "ELITE
+  WINS!" with both kills, both back in a new lobby and counting down, the
+  next match started. Restarting both machines in the middle of a match:
+  the server dropped them as silent and closed the game. Fixed on the way:
+  a WELCOME (the answer to every HELLO) wrote over the countdown; the
+  lobby's names stayed on the score line in the game; `dec2` uses t1,
+  which held the results' column.
+

@@ -24,7 +24,9 @@ TURN_STEPS = 2                      ; steps a heading while turning (16 headings
 DEAD_STEPS = 40                     ; explosion, then a gap, then respawn
 SAFE_STEPS = 50                     ; invulnerable after a respawn
 WIN_SCORE  = 10
+.ifndef ROUND_MIN                       ; (a build may set it: ROUND_MIN=1 for tests)
 ROUND_MIN  = 3                      ; minutes
+.endif
 OVER_STEPS = 125                    ; the "wins" message before a new round
 HIT_R      = 768                    ; bullet hits a ship within 12 px (1/64 px units)
 .assert (2 * HIT_R) .mod 256 = 0, error, "HIT_R: the test compares high bytes"
@@ -930,6 +932,10 @@ CT_DACC    = $02
 CT_ABORT   = $04
 CT_CLRERR  = $08
 NS_IDLE    = 0
+NAME_LEN   = 8
+RES_KEPT   = 1                          ; the round is over: its RESULT goes out
+RES_SHOWN  = 2                          ; END came: the results show
+RESULTS_FRAMES = 250                    ; for 5 s (PAL), then a new lobby
 NS_WRITE   = 1
 NS_READ    = 2
 RING       = 64                         ; steps held ahead
@@ -1057,7 +1063,15 @@ net_frame:
         inc nf_send
         inc nf_step
         jsr net_poll
-        lda started
+        lda res_state                   ; after END: the results, then a new lobby
+        cmp #RES_SHOWN
+        bne :+
+        inc res_frames
+        lda res_frames
+        cmp #RESULTS_FRAMES
+        bcc @out
+        jmp net_newgame
+:       lda started
         beq @out
         sec                             ; backlog = held - played (at most RING)
         lda held
@@ -1102,7 +1116,12 @@ play_step:
         eor #$80
         sta tag,x
         jsr game_step
-        inc played
+        lda res_state                   ; the round just ended: keep its result
+        bne :+
+        lda over
+        beq :+
+        jsr keep_result
+:       inc played
         bne :+
         inc played + 1
 :       lda #0
@@ -1141,7 +1160,10 @@ net_poll:
         jsr on_read
 :       lda #NS_IDLE
         sta ns
-@issue: lda started
+@issue: lda res_state
+        cmp #RES_SHOWN
+        beq @read                       ; the results: nothing to say
+        lda started
         bne @input
         lda nf_send                     ; before the game: HELLO twice a second
         cmp #25
@@ -1150,7 +1172,14 @@ net_poll:
 @input: lda nf_send
         cmp #2
         bcc @read
-        jmp send_input
+        lda res_state                   ; the round over: RESULT and INPUT in turn
+        beq :+
+        lda res_tog
+        eor #1
+        sta res_tog
+        beq :+
+        jmp send_result
+:       jmp send_input
 @read:  lda #NET_T
         sta cbuf + 1
         lda #N_READ
@@ -1175,10 +1204,44 @@ send_hello:
 :       lda hello,x
         sta cbuf + 4,x
         inx
-        cpx #10
+        cpx #HELLO_LEN
         bne :-
-        lda #3 + 10
+        lda #3 + HELLO_LEN
         jmp send_cbuf
+
+send_result:                            ; F: step (2), winner, kills (4), deaths (4)
+        lda #'F'
+        sta cbuf + 4
+        ldx #0
+:       lda res_step,x
+        sta cbuf + 5,x
+        inx
+        cpx #7
+        bne :-
+        lda #0
+:       sta cbuf + 5,x
+        inx
+        cpx #11
+        bne :-
+        lda #3 + 12
+        jmp send_cbuf
+
+; keep_result: the round has just ended (over set): its step, winner, kills
+keep_result:
+        lda step
+        sta res_step
+        lda step + 1
+        sta res_step + 1
+        jsr winner
+        sty res_win
+        ldx #PLAYERS - 1
+:       lda s_score,x
+        sta res_kills,x
+        dex
+        bpl :-
+        lda #RES_KEPT
+        sta res_state
+        rts
 
 send_input:
         lda #'I'
@@ -1239,14 +1302,8 @@ on_read:
         bne :+
         lda started
         bne @out
-        ldx #<m_joined
-        ldy #>m_joined
-        jsr net_msg
-        lda rbuf + 4
-        clc
-        adc #$31
-        sta HUD_SCR + 40 + 2 + 17
-        rts
+        rts                             ; (the LOBBY that follows says more; a
+                                        ; WELCOME answers every HELLO)
 :       cmp #'D'
         bne :+
         ldx #8                          ; at column 17, out of the score line's way
@@ -1266,28 +1323,191 @@ on_read:
         jmp net_fail
 :       cmp #'E'
         bne @out
-        ldx #<m_ended
-        ldy #>m_ended
-        jmp net_fail
+        jmp on_end
 @out:   rts
 
-on_lobby:
+on_lobby:                               ; GROUP (4), state, seconds, mask, NAMES
         lda started
+        ora res_state
         bne @out
+        lda #<(rbuf + 10)
+        sta sp
+        lda #>(rbuf + 10)
+        sta sp + 1
+        lda #0                          ; (no kills in a lobby)
+        sta t2
+        jsr show_names
+        lda rbuf + 7
+        bne @count
         ldx #<m_wait
         ldy #>m_wait
         jsr net_msg
-        lda rbuf + 3                    ; players present: count the bits
-        ldx #$30
-:       lsr
-        bcc :+
-        inx
-:       bne :--
-        stx HUD_SCR + 40 + 2 + 21
-        lda rbuf + 4
-        ora #$30
-        sta HUD_SCR + 40 + 2 + 26
+        jmp @group
+@count: ldx #<m_count
+        ldy #>m_count
+        jsr net_msg
+        lda rbuf + 8
+        jsr dec2
+        sta HUD_SCR + 40 + 2 + 12
+        lda t0
+        sta HUD_SCR + 40 + 2 + 13
+@group: lda rbuf + 3                    ; PUBLIC, or the group's code
+        bne :+
+        ldx #5
+@p:     lda m_public,x
+        sta HUD_SCR + 40 + 24,x
+        dex
+        bpl @p
+        rts
+:       ldx #3
+@g:     lda rbuf + 3,x
+        jsr petscii_sc
+        sta HUD_SCR + 40 + 24,x
+        dex
+        bpl @g
 @out:   rts
+
+; show_names: row 0 as four columns of 10, the NAMES at (sp) in the players'
+; colours; then, when t2 (on entry) is not 0, each name's kills from
+; res_kills in the column's last two places
+show_names:
+        lda t2
+        sta sn_kills
+        lda #0
+        sta t2                          ; the slot
+@slot:  ldx t2
+        lda col10,x
+        sta t1                          ; the screen column
+        txa
+        asl
+        asl
+        asl
+        sta t0                          ; the name's first byte
+        lda #0
+        sta t3                          ; places done
+@ch:    lda t3
+        cmp #NAME_LEN
+        bcs @pad
+        ldy t0
+        lda (sp),y
+        beq @pad
+        jsr petscii_sc
+        jmp @put
+@pad:   lda #$20
+@put:   ldy t1
+        sta HUD_SCR,y
+        ldx t2
+        lda pl_col,x
+        sta $D800,y
+        inc t0
+        inc t1
+        inc t3
+        lda t3
+        cmp #10
+        bcc @ch
+        lda sn_kills                    ; the kills, for a named slot
+        beq @next
+        lda t2                          ; a NAME's first byte: slot * 8
+        asl
+        asl
+        asl
+        tay
+        lda (sp),y
+        beq @next
+        ldx t2
+        ldy t1                          ; (dec2 uses t1; it keeps Y)
+        lda res_kills,x
+        jsr dec2
+        sta HUD_SCR - 2,y
+        lda t0
+        sta HUD_SCR - 1,y
+@next:  inc t2
+        lda t2
+        cmp #PLAYERS
+        bcc @slot
+        rts
+
+; on_end: END: the results for RESULTS_FRAMES, then net_newgame
+on_end:
+        lda started
+        beq @out
+        lda res_state
+        cmp #RES_SHOWN
+        beq @out
+        cmp #RES_KEPT
+        beq :+
+        jsr keep_result                 ; (ended before the round did)
+:       lda #RES_SHOWN
+        sta res_state
+        lda #0
+        sta res_frames
+        lda #<names
+        sta sp
+        lda #>names
+        sta sp + 1
+        lda #1
+        sta t2
+        jsr show_names
+        lda rbuf + 3                    ; round over: who won; else why it ended
+        cmp #2
+        beq :+
+        ldx #<m_ended
+        ldy #>m_ended
+        jmp net_msg
+:       ldx #<m_wins
+        ldy #>m_wins
+        jsr net_msg
+        lda res_win                     ; the winner's name in front of " WINS!"
+        asl
+        asl
+        asl
+        tay
+        ldx #0
+:       lda names,y
+        beq :+
+        jsr petscii_sc
+        sta HUD_SCR + 40 + 2,x
+        iny
+        inx
+        cpx #NAME_LEN
+        bne :-
+:       ldy #0                          ; then " WINS!" after it
+:       lda m_wins,y
+        beq @out
+        sta HUD_SCR + 40 + 2,x
+        inx
+        iny
+        bne :-
+@out:   rts
+
+; net_newgame: after a game, ready for the next lobby: the game and the
+; network's game variables from zero (the socket and a command in flight
+; stay), then a HELLO at once
+net_newgame:
+        ldx #rlen - started
+        lda #0
+:       sta started,x
+        dex
+        bpl :-
+        ldx #res_end - res_state - 1
+:       sta res_state,x
+        dex
+        bpl :-
+        ldx #RING - 1                   ; no step held
+:       txa
+        eor #$80
+        sta tag,x
+        dex
+        bpl :-
+        jsr game_clear
+        lda #$FF
+        sta sum_step
+        sta sum_step + 1
+        lda #25                         ; a HELLO at once
+        sta nf_send
+        ldx #<m_join
+        ldy #>m_join
+        jmp net_msg
 
 on_start:
         lda started
@@ -1318,6 +1538,16 @@ on_start:
         lda #$FF
         sta sum_step
         sta sum_step + 1
+        ldx #NAME_LEN * PLAYERS - 1     ; the players' names, for the results
+:       lda rbuf + 11,x
+        sta names,x
+        dex
+        bpl :-
+        ldx #34                         ; the lobby's names off the score line
+        lda #$20
+:       sta HUD_SCR,x
+        dex
+        bpl :-
         jsr new_round
         lda #1
         sta started
@@ -1886,12 +2116,25 @@ c_ident:    .byte 2, NET_T, $01
 c_open:     .byte c_open_end - c_open - 1, NET_T, N_UDP, <RELAY_PORT, >RELAY_PORT
             .byte RELAY_HOST, 0
 c_open_end:
-hello:      .byte "H", 1, "C64", 0, 0, 0, 0, 0
+.macro PADSTR text, n                   ; ASCII, padded with $00 to n bytes
+.if .strlen(text) > 0
+        .byte text
+.endif
+        .res n - .strlen(text), 0
+.endmacro
+hello:      .byte "H", 2                ; version 2: NAME, GROUP, token
+            PADSTR ARENA_NAME, NAME_LEN
+            PADSTR ARENA_GROUP, 4
+            .res 8, 0
+HELLO_LEN = * - hello
+col10:      .byte 0, 10, 20, 30
+m_count:    SC "STARTING IN"
+m_public:   .byte $10, $15, $02, $0C, $09, $03   ; "PUBLIC"
+m_wins:     SC " WINS!"
 m_nouci:    SC "TURN ON THE COMMAND INTERFACE"
 m_nonet:    SC "NO NETWORK:"
 m_join:     SC "JOINING THE RELAY"
-m_joined:   SC "JOINED AS PLAYER  "
-m_wait:     SC "WAITING FOR PLAYERS:   OF  "
+m_wait:     SC "WAITING FOR PLAYERS"
 m_go:       SC "GO!"
 m_desync:   SC "DESYNC AT"
 m_refused:  SC "THE RELAY SAID NO"
@@ -1983,6 +2226,15 @@ ring:     .res RING * 4
 rbuf:     .res 256
 sbuf:     .res 16
 cbuf:     .res 32
+names:    .res NAME_LEN * PLAYERS       ; START's NAMES
+res_state: .res 1                       ; RES_*
+res_tog:  .res 1
+res_frames: .res 1
+res_step: .res 2                        ; (send_result sends these 7 bytes in order)
+res_win:  .res 1
+res_kills: .res PLAYERS
+sn_kills: .res 1
+res_end:
 .endif
 .if .defined(REPLAY)
 played:   .res 2
