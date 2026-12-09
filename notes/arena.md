@@ -407,7 +407,8 @@ in the order HELLOs arrive, and once in a while they arrived out of order.
   one-cell (16 px) rocks. A bullet hits within HIT_R = 12 px on each axis
   (was 10; the ship is drawn about 28 px across, so bullets crossed its
   wings). With these, the AUTOPLAY checksum at step 1500 is 69FE on PAL
-  and NTSC.
+  and NTSC. Since M5 counts deaths in the game state, it is D77F (both
+  versions; recordings made before M5 no longer replay).
 - Respawn at the spawn point farthest from the other players.
 - Power-ups (spread shot, shield, speed), placed from the shared seed.
 
@@ -421,9 +422,10 @@ in the order HELLOs arrive, and once in a while they arrived out of order.
 | M2 | Single-player arena: scrolling, ships, bullets, software hits, HUD | done: VICE and the C64U (section 2.1); joystick play still to try |
 | M3 | Two players in lockstep on a LAN | done: the C64U (VIC-X) against the Elite (stock C64 version), 3000 steps, 0 desyncs (2.4); before that the C64U against a scripted PC player through the relay, 1500 steps, every checksum matching VICE (section 2.2); C64U against a second C64 still to do |
 | M4 | The lobby server on the LAN: quick match and groups, names in the lobby, the 20 s countdown, results (section 6) | done: 11 relay tests; the C64U and the Elite through lobby, countdown, a round, results and back, twice (6.9) |
-| M5 | Names with tokens, statistics, the leaderboard (section 6) | |
+| M5 | Names with tokens, statistics, the leaderboard; the relay for more than one game (section 6) | done: 16 relay tests; the C64U and the Elite as registered players, two matches recorded; a tie is a draw (6.10) |
 | M6 | The menus on both versions: QUICK MATCH, JOIN GROUP, PRACTICE, LEADERBOARD, NAME, INFORMATION; name entry; ARENA.CFG (section 6) | |
-| M7 | The relay on a cloud VPS, over the internet, with the input delay set from each player's round trip (section 6) | |
+| M7 | The relay hardened for an open server: the address check, limits per address, name rules, statistics that resist farming, admin commands (section 6.11) | |
+| M8 | The relay public: the VM on this PC, the UDP 6465 port forward, the games built for `arena.nebulasleuth.com`, the input delay set from each player's round trip (6.1, 6.7) | |
 
 ## 5. Open decisions
 
@@ -570,3 +572,98 @@ step and checksum messages stay as they are.
   lobby's names stayed on the score line in the game; `dec2` uses t1,
   which held the results' column.
 
+### 6.10 M5 built: names, statistics, more than one game (2026-12-08)
+
+- Protocol version 3 (`arena/protocol.py`). HELLO is "H", version,
+  a 4-character game code ("ARNA" for the arena), NAME (8), GROUP (4) and
+  TOKEN (8). RESULT carries the step, the winner and two counts per player
+  (for the arena kills and deaths). New: REGISTER "N" NAME, answered with
+  KEY "K" status (0 ok, 1 taken, 2 bad name) and token; QUERY "Q" game,
+  page, NAME, answered with PAGE "P" page, total, count, rows of 18 bytes
+  and the asker's own row. REFUSED 5 is a taken name, 6 an unknown game.
+- The relay hosts any game listed in `arena/games.json`: player count,
+  step rate, input delay, countdown, longest match, the names of its two
+  counts and how its leaderboard ranks (the arena: wins, then kills, then
+  fewest deaths). Lobbies are keyed by game and group, so games never
+  meet. A game qualifies if it plays in lockstep with one input byte per
+  player per step. The command-line `--countdown`, `--rate` and `--delay`
+  override every game's setting (tests).
+- `arena/stats.py`: SQLite (`--db`, default `arena/arena.db`, not in git).
+  A name is registered once, for all games, and gets a random 8-byte
+  token; the server keeps its SHA-256. A HELLO with a registered name and
+  without its token is refused (the C64 shows THE NAME IS TAKEN); a name
+  nobody registered plays as a guest and is not recorded. Each agreed
+  match is recorded for its registered players: the two counts, the win,
+  the steps played. `python arena/stats.py board [GAME] [PAGE]`, `show
+  NAME`, `register NAME`.
+- Tests: stats, taken, two_games, unknown_game; 15 of 15 pass (16 with draw, below).
+- The C64 counts deaths (`s_deaths`) and sends them in RESULT. Until M6
+  the name, group and token come from the build (`ARENA_NAME`,
+  `ARENA_GROUP`, `ARENA_TOKEN` as 16 hex digits).
+- On hardware: "ELITE" and "C64U" registered, built with their tokens,
+  one-minute rounds. Both joined as registered players, two matches of
+  1502 steps with 0 desyncs, both recorded; the board then showed each
+  with 2 matches and 1 win.
+- Found on hardware and fixed: in a tie (both 0 kills) the game named the
+  first slot the winner ("ELITE WINS!") and the relay recorded a win.
+  Now `winner` gives $FF when the most kills are shared; the results say
+  DRAW! (and the HUD without a network DRAW!), RESULT carries winner 255,
+  and the relay records the match with no win. Test draw (16 of 16 pass);
+  the fake players pick the winner the same way. The checksum is still
+  D77F (the winner is not game state). DRAW! checked in VICE on the VIC-X
+  version; the stock version runs the same code.
+
+### 6.11 Hardening for an open relay (planned, M7)
+
+Anyone may use the relay: no sign-up beyond a name, no allow-list. What
+it must stop, most important first.
+
+1. Being used against others (reflection). UDP's sender address can be
+   forged, so a request sent "from" a victim makes the relay answer the
+   victim. Today the answers are larger than the requests and repeat:
+   QUERY is 14 bytes and its PAGE 203 (14 times); a HELLO (26) gets a
+   WELCOME and a 40-byte LOBBY every second until the address goes
+   silent; two forged HELLOs from one victim's ports even start a game
+   that streams STEPS at 25 a second until the drop (3 s). The fix is an
+   address check before anything larger than the request: to a new
+   address the relay answers only a short CHALLENGE "C" with a cookie
+   (8 bytes, a keyed hash of the address and the minute, so the relay
+   stores nothing); the C64 repeats its request with the cookie, and
+   from then on the address counts as checked until it goes silent.
+   Every answer to an unchecked address is no larger than its request.
+   Costs the C64 one round trip when it joins; protocol version 4.
+2. Floods. Per address: datagrams a second (a player sends about 27:
+   INPUT at 25/s plus RESULT and HELLO), one player slot (another HELLO
+   from the same address and port replaces it; from other ports of the
+   same IP at most 4, for a household behind one router), one REGISTER a
+   minute and 5 a day, one QUERY a second. Totals: players, lobbies and
+   games capped (say 256, 64, 64) so memory stays bounded; past them
+   REFUSED 1 (full). Every field checked; datagrams of the wrong size or
+   with bad fields dropped silently (no answer to junk), and a fuzz test
+   that sends random and truncated datagrams of each type.
+3. Names. The allowed characters only (already); a list of refused words;
+   a name nobody has played with for a year is released; an admin
+   command (`stats.py`) to rename, delete or ban a name, and a ban list of
+   addresses the relay reads at start and on a signal.
+4. Statistics. A result is recorded only when every player sends the same
+   one, so one player alone cannot lie. What remains is one person with
+   two names playing each other to farm wins. Against it: a match counts
+   for the leaderboard only if it ran at least a minute and someone
+   scored; at most 5 ranked matches a day between the same two names; the
+   leaderboard lists names with at least 10 matches. The relay keeps every
+   match's inputs (the replay), so a suspect result can be replayed in
+   VICE and checked.
+5. The host. The DNS name leads to this house's connection, so the real
+   exposure is someone flooding it, which nothing on the relay can stop.
+   Forward only UDP 6465 and only to the VM; the relay runs as an
+   ordinary user with nothing else of the VM reachable from outside; the
+   database is backed up nightly. If floods come, move the VM to a cloud
+   server (6.1: only the CNAME changes, the games keep their name).
+6. Tokens travel unencrypted, so someone on the same network path could
+   copy one. Accepted for a hobby game; the admin command can issue a new
+   token for a name.
+
+Done when: a test for each limit and for the address check (a forged
+request never gets more bytes back than it sent), the fuzz test, and an
+hour of fake players with abusive patterns against the relay with its
+memory flat.

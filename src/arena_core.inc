@@ -556,8 +556,9 @@ bullet_hits:
         sta t2                          ; its owner
         ldy #PLAYERS - 1
 @ship:  cpy t2
-        beq @no
-        lda s_dead,y
+        bne :+
+        jmp @no
+:       lda s_dead,y
         ora s_inv,y
         bne @no
         lda present
@@ -596,6 +597,10 @@ bullet_hits:
         sta b_life,x
         lda #DEAD_STEPS
         sta s_dead,y
+        lda s_deaths,y                  ; (RESULT reports deaths too)
+        clc
+        adc #1
+        sta s_deaths,y
         lda #0
         sta s_vxl,y
         sta s_vxh,y
@@ -611,8 +616,9 @@ bullet_hits:
         jsr round_over
 :       rts
 @no:    dey
-        bpl @ship
-        rts
+        bmi :+
+        jmp @ship
+:       rts
 
 ; --- respawn (X = slot): the spawn point farthest from the other ships ------
 respawn:
@@ -1216,11 +1222,6 @@ send_result:                            ; F: step (2), winner, kills (4), deaths
 :       lda res_step,x
         sta cbuf + 5,x
         inx
-        cpx #7
-        bne :-
-        lda #0
-:       sta cbuf + 5,x
-        inx
         cpx #11
         bne :-
         lda #3 + 12
@@ -1237,6 +1238,8 @@ keep_result:
         ldx #PLAYERS - 1
 :       lda s_score,x
         sta res_kills,x
+        lda s_deaths,x
+        sta res_deaths,x
         dex
         bpl :-
         lda #RES_KEPT
@@ -1317,11 +1320,16 @@ on_read:
         lda rbuf + 3
         jmp hex_at
 :       cmp #'R'
-        bne :+
+        bne @notr
         ldx #<m_refused
         ldy #>m_refused
-        jmp net_fail
-:       cmp #'E'
+        lda rbuf + 3
+        cmp #5                          ; 5: the name is someone else's
+        bne :+
+        ldx #<m_taken
+        ldy #>m_taken
+:       jmp net_fail
+@notr:  cmp #'E'
         bne @out
         jmp on_end
 @out:   rts
@@ -1454,7 +1462,11 @@ on_end:
         ldx #<m_ended
         ldy #>m_ended
         jmp net_msg
-:       ldx #<m_wins
+:       ldx #<m_draw
+        ldy #>m_draw
+        lda res_win                     ; $FF: a draw
+        bmi @msg
+        ldx #<m_wins
         ldy #>m_wins
         jsr net_msg
         lda res_win                     ; the winner's name in front of " WINS!"
@@ -1479,6 +1491,7 @@ on_end:
         iny
         bne :-
 @out:   rts
+@msg:   jmp net_msg
 
 ; net_newgame: after a game, ready for the next lobby: the game and the
 ; network's game variables from zero (the socket and a command in flight
@@ -2003,7 +2016,16 @@ hud:    ldx #PLAYERS - 1
         ; row 1: the winner, while a round is over
         lda over
         beq @clear
-        jsr winner                      ; Y = the winning slot
+        jsr winner                      ; Y = the winning slot, $FF a draw
+        iny
+        bne @won
+        ldx #13
+:       lda draw_text,x
+        sta HUD_SCR + 40 + 2,x
+        dex
+        bpl :-
+        rts
+@won:   dey
         ldx #13
 :       lda wins_text,x
         sta HUD_SCR + 40 + 2,x
@@ -2063,19 +2085,28 @@ hex_at: pha                             ; A as two hex digits at row 1, column X
         rts
 sum_text: .byte $13, $15, $0D, $20      ; "SUM "
 
-winner:                                 ; Y = slot with the most kills (the lowest on a tie); t3 = Y
-        ldy #0
+winner:                                 ; Y = slot with the most kills, $FF when two or more share
+        ldy #0                          ; the most (a draw); t3 = Y
+        sty t3                          ; t3 = 1 while the best so far is shared
         ldx #1
-:       lda s_score,x
+@next:  lda s_score,x
         cmp s_score,y
-        bcc :+
-        beq :+
-        txa
+        bcc @lower
+        bne @more
+        lda #1
+        sta t3
+        bne @lower
+@more:  txa
         tay
-:       inx
+        lda #0
+        sta t3
+@lower: inx
         cpx #PLAYERS
-        bne :--
-        sty t3
+        bne @next
+        lda t3
+        beq :+
+        ldy #$FF
+:       sty t3
         rts
 
 dec2:                                   ; A (0-99) -> A = tens, t0 = ones, as screen codes; keeps X, Y
@@ -2100,6 +2131,7 @@ bit_of:     .byte 1, 2, 4, 8
 wander_dirs: .byte 1, 9, 8, 10, 2, 6, 4, 5
 hud_col:    .byte 1, 8, 15, 22
 pl_col:     .byte 3, 7, 10, 13          ; cyan, yellow, light red, light green
+draw_text:  .byte $04, $12, $01, $17, $21, $20, $20, $20, $20, $20, $20, $20, $20, $20   ; "DRAW!"
 wins_text:  .byte $10, $0C, $01, $19, $05, $12, $20, $31, $20, $17, $09, $0E, $13, $21   ; "PLAYER 1 WINS!"
 .if .defined(NET)
 .macro SC text                          ; upper-case text as screen codes, 0-ended
@@ -2122,10 +2154,10 @@ c_open_end:
 .endif
         .res n - .strlen(text), 0
 .endmacro
-hello:      .byte "H", 2                ; version 2: NAME, GROUP, token
+hello:      .byte "H", 3, "ARNA"        ; version 3: GAME, NAME, GROUP, token
             PADSTR ARENA_NAME, NAME_LEN
             PADSTR ARENA_GROUP, 4
-            .res 8, 0
+            ARENA_TOKEN                 ; (a macro from the build: 8 bytes)
 HELLO_LEN = * - hello
 col10:      .byte 0, 10, 20, 30
 m_count:    SC "STARTING IN"
@@ -2138,7 +2170,9 @@ m_wait:     SC "WAITING FOR PLAYERS"
 m_go:       SC "GO!"
 m_desync:   SC "DESYNC AT"
 m_refused:  SC "THE RELAY SAID NO"
+m_taken:    SC "THE NAME IS TAKEN"
 m_ended:    SC "THE RELAY ENDED THE GAME"
+m_draw:     SC "DRAW!"
 .endif
 .if .defined(REPLAY)
 .macro SC text
@@ -2172,6 +2206,7 @@ s_dead:   .res PLAYERS
 s_inv:    .res PLAYERS
 s_cool:   .res PLAYERS
 s_score:  .res PLAYERS
+s_deaths: .res PLAYERS
 bot_wait: .res PLAYERS
 bot_dir:  .res PLAYERS
 in:       .res PLAYERS
@@ -2233,6 +2268,7 @@ res_frames: .res 1
 res_step: .res 2                        ; (send_result sends these 7 bytes in order)
 res_win:  .res 1
 res_kills: .res PLAYERS
+res_deaths: .res PLAYERS                ; (send_result: res_step to here, 11 bytes)
 sn_kills: .res 1
 res_end:
 .endif
