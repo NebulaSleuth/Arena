@@ -12,7 +12,8 @@
 ;   $8400, $8800  two playfield screens, rows 2-24, double-buffered
 ;   $A000  the arena's multicolour characters (2x2 a 16-pixel map cell),
 ;          240-255 the bullets (2x2 pixels, at 4 x 4 places in a character)
-;   $A800  sprites: 16 ship headings (multicolour), 4 explosion frames
+;   $A800  sprites: 16 ship headings (multicolour), 4 explosion frames,
+;          8 opponent arrows (sprites 4-7, hi-res)
 ; A raster interrupt at line 65 switches to the playfield late in line 66
 ; (its fine scroll, 38 columns, multicolour, the shown buffer); the first
 ; character row after that starts 0-7 lines below line 67, which is the
@@ -40,6 +41,7 @@ SPRITES    = $A800
 SOLID_RAM  = $9000
 SPR_PTR    = (SPRITES - $8000) / 64     ; heading 0's sprite
 SPR_BOOM   = SPR_PTR + 16
+SPR_ARROW  = SPR_PTR + 20               ; 8 directions
 PF_ROWS    = 23                         ; screen rows 2-24
 PF_OFF     = 80                         ; row 2 in a screen
 CAM_DX     = 160                        ; the camera keeps its ship at (160, 92)
@@ -49,6 +51,7 @@ D016_HUD   = $08                        ; 40 columns, hi-res
 D018_HUD   = $04                        ; screen $8000, the ROM's characters
 D018_A     = $18                        ; screen $8400, characters $A000
 D018_B     = $28                        ; screen $8800
+COL_HI     = 6                          ; blue: the menu's highlight
 NO_COARSE  = $FF                        ; no screen drawn yet
 
 .if .defined(REPLAY)
@@ -111,7 +114,7 @@ start:  sei
 
         ; the data into the VIC bank and the solid map under the ROM's image
         COPY chars_bin, CHARS, 2048
-        COPY sprites_bin, SPRITES, 20 * 64
+        COPY sprites_bin, SPRITES, 28 * 64
         COPY solid_bin, SOLID_RAM, 4096
         lda #0
         sta $BFFF                       ; the idle byte: black between score line and playfield
@@ -146,6 +149,8 @@ start:  sei
         sta $D022
         lda #COL_D023
         sta $D023
+        lda #COL_HI                     ; the menu's highlight (ECM background 3)
+        sta $D024
         lda #COL_SPR1
         sta $D025
         lda #COL_SPR2
@@ -180,7 +185,9 @@ start:  sei
         lda #$10
         sta pf_d016
 
-.if .defined(NET)
+.if .defined(MENU)
+        jsr menu_start                  ; ARENA.CFG, the menu over a game of bots
+.elseif .defined(NET)
         jsr game_clear
         jsr net_init
 .elseif .defined(REPLAY)
@@ -211,6 +218,7 @@ start:  sei
         jsr new_round
         jsr hud
 .endif
+        jsr sfx_init                    ; the SID (arena_sfx.inc)
         jsr show                        ; the first screen
 
         lda #<irq                       ; the raster interrupt, through the KERNAL's vector
@@ -234,7 +242,9 @@ loop:   lda newframe                    ; line 251
         sta newframe
         inc frame
         sta half
-.if .defined(NET)
+.if .defined(MENU)
+        jsr frame_logic
+.elseif .defined(NET)
         jsr net_frame
 .elseif .defined(REPLAY)
         jsr replay_frame
@@ -250,6 +260,7 @@ loop:   lda newframe                    ; line 251
         jsr hud
 :
 .endif
+        jsr sfx_frame
         jsr show
         jsr fps_tick
         jmp loop
@@ -258,7 +269,59 @@ loop:   lda newframe                    ; line 251
 irq:    lda $D019
         sta $D019
         lda irq_n
-        bne @bottom
+        bne :+
+        jmp @pf
+:       cmp #3
+        bne :+
+        jmp @bottom
+:       cmp #1
+        beq @btop
+:       lda $D012                       ; 2: the band's last line, late: the playfield again
+        cmp band_w
+        bcc :-
+        ldx #7
+:       dex
+        bne :-
+        lda pf_d011
+        sta $D011
+        lda pf_d016
+        sta $D016
+        lda pf_d018
+        sta $D018
+        lda spr_on
+        sta $D015
+        lda #251
+        sta $D012
+        lda #3
+        sta irq_n
+        jmp $EA81
+@btop:                                  ; 1: the line before text row 3, late:
+:       lda $D012                       ; the menu's band (rows 3-21 of the score
+        cmp band_w                      ; line's screen, extended background
+        bcc :-                          ; colours, no sprites)
+        ldx #7
+:       dex
+        bne :-
+        lda #D018_HUD
+        sta $D018
+        lda #D016_HUD
+        sta $D016
+        lda pf_d011
+        ora #$40
+        sta $D011
+        lda #0
+        sta $D015
+        lda pf_d011                     ; its end: the last line of row 21
+        and #7
+        clc
+        adc #222
+        sta $D012
+        adc #1
+        sta band_w
+        lda #2
+        sta irq_n
+        jmp $EA81
+@pf:
 :       lda $D012                       ; line 66, late: the playfield from here
         cmp #66
         bcc :-
@@ -271,9 +334,22 @@ irq:    lda $D019
         sta $D016
         lda pf_d018
         sta $D018
-        lda #251
+        lda band                        ; the menu's band: rows 3-21 at the same
+        beq :+                          ; fine scroll (pan_cam keeps it still)
+        lda pf_d011
+        and #7
+        clc
+        adc #70
         sta $D012
-        inc irq_n
+        adc #1
+        sta band_w
+        lda #1
+        sta irq_n
+        jmp $EA81
+:       lda #251
+        sta $D012
+        lda #3
+        sta irq_n
         jmp $EA81
 @bottom:
         lda #$1B                        ; the score line again
@@ -294,6 +370,13 @@ irq:    lda $D019
 ; show: camera, sprites, playfield and bullets for the next frame
 ; ===========================================================================
 show:
+.if .defined(MENU)
+        lda mode                        ; the menu: the camera drifts (pan_cam)
+        bne :+
+        jsr pan_cam
+        jmp @cam
+:
+.endif
         ldx me                          ; the camera: this machine's ship at (CAM_DX, CAM_DY)
         jsr ship_px
         sec
@@ -312,7 +395,7 @@ show:
         sbc #>CAM_DY
         and #3
         sta cam_y + 1
-        jsr ships
+@cam:   jsr ships
         jsr bullets_off
         jsr scroll
         jsr bullets_on
@@ -325,6 +408,43 @@ show:
         sta pf_d018
         cli
         rts
+
+.if .defined(MENU)
+; panel_on, panel_off: the menu's band (the interrupt draws it)
+panel_on:
+        lda #1
+        sta band
+        rts
+panel_off:
+        lda #0
+        sta band
+        rts
+
+; disk_quiet, disk_resume: no raster interrupt while the KERNAL uses the
+; disk; the whole picture is then the band's (the score line's screen,
+; extended background colours, no sprites), set below the picture
+disk_quiet:
+        lda #0
+        sta $D01A
+:       bit $D011                       ; line 256 or later
+        bpl :-
+        lda #D018_HUD
+        sta $D018
+        lda #D016_HUD
+        sta $D016
+        lda pf_d011
+        ora #$40
+        sta $D011
+        lda #0
+        sta $D015
+        rts
+disk_resume:
+        lda $D019
+        sta $D019
+        lda #1
+        sta $D01A
+        rts
+.endif
 
 ; --- the ships: sprites 0-3 --------------------------------------------------
 ships:  lda #0
@@ -394,7 +514,40 @@ ships:  lda #0
         dex
         bmi :+
         jmp @s
-:       lda spr_mc
+:       jsr arrows                      ; sprites 4-7: the opponent arrows
+        ldx #PLAYERS - 1
+@a:     lda arr_d,x
+        bmi @anext
+        clc
+        adc #SPR_ARROW
+        sta HUD_SCR + $3F8 + 4,x
+        sta SCR_A + $3F8 + 4,x
+        sta SCR_B + $3F8 + 4,x
+        lda pl_col,x
+        sta $D027 + 4,x
+        txa
+        asl
+        tay
+        clc                             ; X: 24 + x - 12
+        lda arr_xl,x
+        adc #12
+        sta $D008,y
+        lda arr_xh,x
+        adc #0
+        beq :+
+        lda spr_msb
+        ora bit4_of,x
+        sta spr_msb
+:       clc                             ; Y: as spr_xy's
+        lda arr_y,x
+        adc #PF_LINE - 10
+        sta $D009,y
+        lda spr_on
+        ora bit4_of,x
+        sta spr_on
+@anext: dex
+        bpl @a
+        lda spr_mc
         sta $D01C
         lda spr_msb
         sta $D010
@@ -1006,6 +1159,7 @@ copy:   sta t0
 scr_hi:     .byte >SCR_A, >SCR_B
 d018_of:    .byte D018_A, D018_B
 nbit_of:    .byte $FE, $FD, $FB, $F7
+bit4_of:    .byte $10, $20, $40, $80
 hz_of:      .byte 60, 50                ; $02A6: 0 NTSC, 1 PAL
 fps_label:  .byte $06, $10, $13, $20    ; "FPS "
 mul40_lo:
@@ -1046,6 +1200,8 @@ pf_d018:    .res 1
 new_d011:   .res 1
 new_d016:   .res 1
 new_d018:   .res 1
+band:       .res 1                      ; MENU: the panel's band shows
+band_w:     .res 1                      ; the line the interrupt waits for
 spr_on:     .res 1
 spr_msb:    .res 1
 spr_mc:     .res 1

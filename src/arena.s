@@ -37,7 +37,8 @@
 NEED_XRAM_MB = 2
 NEED_FEAT    = VICX_FEAT_TILES | VICX_FEAT_SPRITES | VICX_FEAT_BLITTER
 CPU_TEXT     = $0400 + 1 * 40 + 32  ; "FPS nn" on the score line's second row
-LD_IN        = $3E00                ; the loader's buffer, above this program
+LD_IN_FIT    = 1                    ; the loader's buffer sized to the data's
+LD_IN        = ($6000 - DATA_MAX_PACKED - $100) & $FF00   ; largest block, under LD_OUT
 .include "demo.inc"
 .include "assets.inc"
 
@@ -49,15 +50,17 @@ FRONT_MAP_V   = $0A000
 SHIP_V        = $0C000              ; 5 frames of 512 bytes
 BULLET_V      = $0CC00              ; 4 frames of 32 bytes
 BOOM_V        = $0D000              ; 4 frames of 512 bytes
+ARROW_V       = $0E000              ; 4 colours x 8 directions, 16x16 4-bit (palette 0-15)
 .assert BACK_TILES_V + BACK_TILES_LEN <= FRONT_TILES_V, error, "back tiles overrun"
 .assert FRONT_TILES_V + FRONT_TILES_LEN <= BACK_MAP_V, error, "front tiles overrun"
 .assert BACK_MAP_LEN = 8192 && FRONT_MAP_LEN = 8192, error, "maps are 64x64"
 .assert SHIP_V + SHIP_SPR_LEN <= BULLET_V, error, "ship frames overrun"
-.assert BOOM_V + BOOM_SPR_LEN <= $10000, error, "explosions overrun"
+.assert BOOM_V + BOOM_SPR_LEN <= ARROW_V, error, "explosions overrun"
 
 SOLID_RAM     = $C000               ; 64x64 bytes, 1 = solid (from XRAM)
 .assert SOLID_LEN = 4096, error, "the solid map is 64x64"
 HUD_SCR       = $0400               ; the score line: VIC-II text rows 0-1
+PANEL_CRAM    = 1                   ; MENU: the panel's colours are its own
 .if .defined(REPLAY)
 REPLAY_RAM    = $8800
 .macro REPLAY_LOAD
@@ -67,13 +70,15 @@ REPLAY_RAM    = $8800
 .include "arena_core.inc"
 
 ; --- the display -----------------------------------------------------------
-NSPR       = 8 + NB                 ; entries 0-3 ships, 4-7 explosions, 8- bullets
+NSPR       = 8 + NB + PLAYERS       ; entries 0-3 ships, 4-7 explosions, 8- bullets, then the arrows
+.assert NSPR * 8 <= 512, error, "sprtab is 512 bytes"
 HUD_LINES  = 65                     ; the layers start here (text row 2 is line 67)
 CAM_DX     = 160                    ; the camera keeps its ship at (160, 108)
 CAM_DY     = 108
 PAT_SHIP   = SHIP_V / 32
 PAT_BULLET = BULLET_V / 32
 PAT_BOOM   = BOOM_V / 32
+PAT_ARROW  = ARROW_V / 32
 GAME_CTRL  = VICX_CTRL_L0 | VICX_CTRL_L1 | VICX_CTRL_SPR | VICX_CTRL_BGTRANS
 
 .code
@@ -95,6 +100,12 @@ main:
         lda #0
         sta $D020
         sta $D021
+        lda #11                         ; the menu's panel (ECM backgrounds 1-3:
+        sta $D022                       ; opaque over the layers)
+        lda #12
+        sta $D023
+        lda #6
+        sta $D024
 
         lda #0
         sta VICX_CTRL
@@ -111,6 +122,37 @@ main:
         XRAM_TO_VRAM BULLET_PAL, VICX_PALETTE + 97 * 4, BULLET_PAL_LEN
         XRAM_TO_VRAM BOOM_PAL, VICX_PALETTE + 113 * 4, BOOM_PAL_LEN
         XRAM_TO_C64 SOLID, SOLID_RAM, SOLID_LEN
+        ; the opponent arrows: each player's colour (palette 0-15, the
+        ; VIC-II's) where arrow_mask has a pixel
+        VICX_P0_SET ARROW_V, VICX_STEP_1
+        ldx #0
+@acol:  lda pl_col,x
+        sta t3                          ; right pixel
+        asl
+        asl
+        asl
+        asl
+        sta t2                          ; left pixel
+        ldy #0
+@abyte: lda arrow_mask,y
+        sta t0
+        lda #4
+        sta t1
+@apix:  lda #0
+        asl t0
+        bcc :+
+        ora t2
+:       asl t0
+        bcc :+
+        ora t3
+:       sta VICX_P0_DATA
+        dec t1
+        bne @apix
+        iny
+        bne @abyte
+        inx
+        cpx #PLAYERS
+        bne @acol
         LAYER_SET VICX_LAYER0, VICX_LMODE_TILE8 | VICX_LMODE_TILE16, VICX_MAP_W64 | VICX_MAP_H64, FRONT_MAP_V, FRONT_TILES_V, 0, 0, 0, 0
         LAYER_SET VICX_LAYER1, VICX_LMODE_TILE4, VICX_MAP_W64 | VICX_MAP_H64, BACK_MAP_V, BACK_TILES_V, 0, 0, 0, 0
         ; order: sprites in front, then the VIC-II (the score line), the arena,
@@ -155,7 +197,20 @@ main:
 :       sta p_xl,x
         dex
         bpl :-
-.if .defined(NET)
+.if .defined(MENU)
+        lda #0
+        sta d011_ecm
+        lda fl_on                       ; the fast loader's drive code resets the
+        beq @nofl                       ; drive at its end: 3 s before the KERNAL
+        ldx #150                        ; talks to it (ARENA.CFG)
+:       lda $D012
+        bne :-
+:       lda $D012
+        beq :-
+        dex
+        bne :--
+@nofl:  jsr menu_start                  ; ARENA.CFG, the menu over a game of bots
+.elseif .defined(NET)
         jsr game_clear                  ; nothing to show until the relay's START
         jsr net_init
 .elseif .defined(REPLAY)
@@ -185,6 +240,7 @@ main:
         sta present
         jsr new_round
 .endif
+        jsr sfx_init                    ; the SID (arena_sfx.inc)
         jmp start_irq
 
 start_irq:
@@ -194,6 +250,9 @@ start_irq:
         lda #>irq
         sta $0315
         lda #$1B
+.if .defined(MENU)
+        ora d011_ecm                    ; (the menu's panel: extended background colours)
+.endif
         sta $D011
         lda #47
         sta $D012
@@ -220,7 +279,9 @@ loop:
         inc frame
         lda #0                          ; draws the step itself, unless one runs now
         sta half
-.if .defined(NET)
+.if .defined(MENU)
+        jsr frame_logic
+.elseif .defined(NET)
         jsr net_frame
 .elseif .defined(REPLAY)
         jsr replay_frame
@@ -236,6 +297,7 @@ loop:
         jsr hud
 .endif
 @draw:  jsr build_display
+        jsr sfx_frame
         jsr cpu_end
         jmp loop
 
@@ -380,6 +442,13 @@ put_spr:
         rts
 
 build_display:
+.if .defined(MENU)
+        lda mode                        ; the menu: the camera drifts (pan_cam)
+        bne :+
+        jsr pan_cam
+        jmp @cam
+:
+.endif
         ; the camera: this machine's ship at (CAM_DX, CAM_DY)
         ldx me
         jsr ship_px
@@ -400,7 +469,7 @@ build_display:
         and #3
         sta cam_y + 1
 
-        ; entries 0-3: the ships; 4-7: their explosions
+@cam:   ; entries 0-3: the ships; 4-7: their explosions
         ldx #0
 @ship:  stx cur
         txa                             ; entry = slot
@@ -584,7 +653,97 @@ build_display:
         cpx #NB
         beq :+
         jmp @bul
-:       rts
+:       ; entries 8 + NB on: the opponent arrows (dp is there)
+        jsr arrows
+        ldx #0
+@arw:   lda arr_d,x
+        bpl :+
+        ldy #3
+        lda #0
+        sta (dp),y
+        beq @anext
+:       sta t0                          ; pattern: (colour * 8 + direction) * 4
+        txa
+        asl
+        asl
+        asl
+        adc t0
+        asl
+        asl
+        adc #<PAT_ARROW
+        ldy #4
+        sta (dp),y
+        iny
+        lda #>PAT_ARROW
+        adc #0
+        sta (dp),y
+        iny
+        lda #0                          ; palette bank 0
+        sta (dp),y
+        sec                             ; its corner: the centre - 8
+        lda arr_xl,x
+        sbc #8
+        ldy #0
+        sta (dp),y
+        lda arr_xh,x
+        sbc #0
+        ora #VICX_SW_16 | VICX_SH_16
+        iny
+        sta (dp),y
+        lda arr_y,x
+        sec
+        sbc #8
+        iny
+        sta (dp),y
+        lda #VICX_S_ON
+        iny
+        sta (dp),y
+@anext: clc
+        lda dp
+        adc #8
+        sta dp
+        bcc :+
+        inc dp + 1
+:       inx
+        cpx #PLAYERS
+        bne @arw
+        rts
+
+.if .defined(MENU)
+; panel_on, panel_off: the menu's panel is text rows 3-21 in extended
+; background colour mode, over the arena, and the VIC-II in front of the
+; sprites while it shows
+panel_on:
+        lda #$40
+        ldx #(2 << VICX_ORDER_SPR) | (3 << VICX_ORDER_VIC) | (1 << VICX_ORDER_L0) | (0 << VICX_ORDER_L1)
+        bne panel_set
+; disk_quiet, disk_resume: no raster interrupt while the KERNAL uses the
+; disk; the layers off, so the picture is the text screen and the panel
+disk_quiet:
+        lda #0
+        sta $D01A
+        sta VICX_CTRL
+        rts
+disk_resume:
+        lda $D019
+        sta $D019
+        lda #1
+        sta $D01A
+        rts
+panel_off:
+        jsr pnl_wipe
+        lda #0
+        ldx #(3 << VICX_ORDER_SPR) | (2 << VICX_ORDER_VIC) | (1 << VICX_ORDER_L0) | (0 << VICX_ORDER_L1)
+panel_set:
+        sta d011_ecm
+        ora #$1B
+        sta $D011
+        stx t0
+        VICX_P0_SET VICX_ORDER, VICX_STEP_0
+        lda t0
+        sta VICX_P0_DATA
+        rts
+.endif
 
 .rodata
 irq_ctrl:   .byte 0, GAME_CTRL, GAME_CTRL   ; set at lines 47, HUD_LINES, 251
@@ -605,5 +764,6 @@ bss_end:
 .endif
 frame:    .res 1
 newframe: .res 1
+d011_ecm: .res 1                        ; MENU: $40 while the panel shows
 irq_n:    .res 1
 sprtab:   .res 512                      ; built here, DMA'd to $20400 at line 251

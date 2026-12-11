@@ -13,6 +13,16 @@
 ; and, for REPLAY builds, REPLAY_RAM and the macro REPLAY_LOAD (the replay
 ; data to REPLAY_RAM). It provides cpu_end-style frame code itself; the
 ; core never touches video hardware beyond HUD_SCR and colour RAM rows 0-1.
+;
+; MENU builds (arena_menu.inc, M6) add the menus, practice and ARENA.CFG;
+; they are NET builds too. The display then also provides panel_on and
+; panel_off, calls menu_start instead of starting a game, frame_logic each
+; frame, and pan_cam for the camera while mode is MODE_MENU; it defines
+; PANEL_CRAM when the panel's colours are its own (not the playfield's).
+
+.if .defined(MENU) .and .not .defined(NET)
+NET = 1
+.endif
 
 ; --- the game ------------------------------------------------------------
 PLAYERS    = 4
@@ -1010,9 +1020,13 @@ net_init:
         sta ns
         lda #25                         ; a HELLO at once
         sta nf_send
+.if .defined(MENU)
+        rts
+.else
         ldx #<m_join
         ldy #>m_join
         jmp net_msg
+.endif
 @fail:  ldx #<m_nonet
         ldy #>m_nonet
         jsr net_msg
@@ -1158,15 +1172,32 @@ net_poll:
         lda ns
         beq @issue
         jsr uci_ready
-        bcc @out
-        jsr uci_collect
+        bcs :+
+        rts
+:       jsr uci_collect
         lda ns
         cmp #NS_READ
         bne :+
         jsr on_read
 :       lda #NS_IDLE
         sta ns
-@issue: lda res_state
+@issue:
+.if .defined(MENU)
+        lda mode                        ; not in a match: the menu's questions only
+        cmp #MODE_NET
+        beq @match
+        lda ask_want
+        beq @out
+        lda nf_send
+        cmp #25
+        bcc @read
+        jmp send_ask
+@match: lda leaving                     ; RUN/STOP: BYE, then the menu
+        beq :+
+        jmp send_bye
+:
+.endif
+        lda res_state
         cmp #RES_SHOWN
         beq @read                       ; the results: nothing to say
         lda started
@@ -1291,6 +1322,13 @@ on_read:
         bne @out                        ; $FFFF: nothing came
         lda rbuf
         beq @out
+.if .defined(MENU)
+        lda mode
+        cmp #MODE_NET
+        beq :+
+        jmp menu_read
+:
+.endif
         lda rbuf + 2
         cmp #'T'
         bne :+
@@ -1328,7 +1366,12 @@ on_read:
         bne :+
         ldx #<m_taken
         ldy #>m_taken
-:       jmp net_fail
+:
+.if .defined(MENU)
+        jmp net_refused                 ; back to the menu, the reason on row 1
+.else
+        jmp net_fail
+.endif
 @notr:  cmp #'E'
         bne @out
         jmp on_end
@@ -1354,7 +1397,12 @@ on_lobby:                               ; GROUP (4), state, seconds, mask, NAMES
 @count: ldx #<m_count
         ldy #>m_count
         jsr net_msg
-        lda rbuf + 8
+        lda rbuf + 8                    ; a beep each second (arena_sfx.inc)
+        cmp sf_sec
+        beq :+
+        sta sf_sec
+        inc sf_beep
+:       lda rbuf + 8
         jsr dec2
         sta HUD_SCR + 40 + 2 + 12
         lda t0
@@ -1497,6 +1545,19 @@ on_end:
 ; network's game variables from zero (the socket and a command in flight
 ; stay), then a HELLO at once
 net_newgame:
+        jsr net_reset
+        jsr game_clear
+        lda #$FF
+        sta sum_step
+        sta sum_step + 1
+        lda #25                         ; a HELLO at once
+        sta nf_send
+        ldx #<m_join
+        ldy #>m_join
+        jmp net_msg
+
+; net_reset: no match, no lobby: the game's network variables from zero
+net_reset:
         ldx #rlen - started
         lda #0
 :       sta started,x
@@ -1512,15 +1573,7 @@ net_newgame:
         sta tag,x
         dex
         bpl :-
-        jsr game_clear
-        lda #$FF
-        sta sum_step
-        sta sum_step + 1
-        lda #25                         ; a HELLO at once
-        sta nf_send
-        ldx #<m_join
-        ldy #>m_join
-        jmp net_msg
+        rts
 
 on_start:
         lda started
@@ -1976,6 +2029,173 @@ to_px:  lda tx + 1
         sta ty
         rts
 
+; --- the opponent arrows -------------------------------------------------------
+; arrows: for each other ship in play that is off the screen but within a
+; screen of its edge, an arrow at the edge toward it: arr_d,x = its
+; direction (0 up, then clockwise in 45 degree steps; $FF: none), arr_xl/h,
+; arr_y = its centre in the camera's pixels (as a sprite's dx, dy). The
+; display draws them in the players' colours. The view is 320x184 around
+; (CAM_DX, CAM_DY) in both displays. Only reads the state.
+ARW_HW = 160                            ; half the view
+ARW_HH = 92
+arrows:
+        ldx #PLAYERS - 1
+        lda #$FF
+:       sta arr_d,x
+        dex
+        bpl :-
+.if .defined(MENU)
+        lda mode                        ; not over the menu
+        bne :+
+        rts
+:
+.endif
+        ldx #PLAYERS - 1
+@p:     stx cur
+        cpx me
+        beq @skip
+        lda present
+        and bit_of,x
+        beq @skip
+        lda s_dead,x
+        beq :+
+@skip:  jmp @next
+:       jsr ship_px
+        sec                             ; dx = tx - cam_x - CAM_DX, 10 bits signed
+        lda tx
+        sbc cam_x
+        sta t0
+        lda tx + 1
+        sbc cam_x + 1
+        sta t1
+        sec
+        lda t0
+        sbc #<CAM_DX
+        sta t0
+        lda t1
+        sbc #>CAM_DX
+        jsr sext10
+        ldy #0
+        jsr arw_axis
+        bcs @next
+        sta arr_cx
+        lda t0
+        sta arr_ax
+        lda t1
+        sta arr_ax + 1
+        sec                             ; dy, the same
+        lda ty
+        sbc cam_y
+        sta t0
+        lda ty + 1
+        sbc cam_y + 1
+        sta t1
+        sec
+        lda t0
+        sbc #<CAM_DY
+        sta t0
+        lda t1
+        sbc #>CAM_DY
+        jsr sext10
+        ldy #1
+        jsr arw_axis
+        bcs @next
+        tay                             ; A = the y code
+        ora arr_cx
+        beq @next                       ; on the screen
+        ldx cur
+        clc
+        lda #CAM_DY
+        adc t0
+        sta arr_y,x
+        clc
+        lda #<CAM_DX
+        adc arr_ax
+        sta arr_xl,x
+        lda #>CAM_DX
+        adc arr_ax + 1
+        sta arr_xh,x
+        iny                             ; (cy + 1) * 3 + cx + 1
+        sty t2
+        tya
+        asl
+        adc t2
+        sec
+        adc arr_cx
+        tay
+        lda arw_dir,y
+        sta arr_d,x
+@next:  ldx cur
+        dex
+        bmi :+
+        jmp @p
+:       rts
+
+sext10:                                 ; A = bits 8-9 -> t1, sign-extended
+        and #3
+        cmp #2
+        bcc :+
+        ora #$FC
+:       sta t1
+        rts
+
+; arw_axis: t1:t0 = signed distance on axis Y (0 x, 1 y) from the view's
+; centre. Carry set: more than a screen beyond the edge. Else A = 0 when on
+; the screen on this axis, 1 or $FF past its far or near edge, and t1:t0 =
+; the arrow's place on this axis (inside the edge by its margin)
+arw_axis:
+        lda #0
+        sta t2                          ; the sign
+        lda t1
+        bpl :+
+        dec t2
+        sec
+        lda #0
+        sbc t0
+        sta t0
+        lda #0
+        sbc t1
+        sta t1
+:       lda t0                          ; |v| >= range: too far
+        cmp arw_rl,y
+        lda t1
+        sbc arw_rh,y
+        bcs @out
+        lda #0
+        sta t3
+        lda t1
+        bne @past
+        lda t0
+        cmp arw_half,y
+        bcc @on
+@past:  lda #1                          ; off the screen on this axis
+        sta t3
+        lda arw_lim,y
+        bne @set
+@on:    cmp arw_lim,y                   ; on it: the arrow no further than the margin
+        bcc @set
+        lda arw_lim,y
+@set:   sta t0
+        lda #0
+        sta t1
+        bit t2
+        bpl :+
+        sec                             ; negative again
+        lda #0
+        sbc t0
+        sta t0
+        lda #0
+        sbc #0
+        sta t1
+        lda t3                          ; and the code
+        beq :+
+        lda #$FF
+        sta t3
+:       lda t3
+        clc
+        rts
+@out:   rts
+
 ; --- the score line ------------------------------------------------------------
 ; row 0: "1 00   2 00   3 00   4 00          3:00", in the players' colours;
 ; row 1: "PLAYER n WINS" when a round is over, and the frame rate
@@ -2128,6 +2348,11 @@ dec2:                                   ; A (0-99) -> A = tens, t0 = ones, as sc
 .rodata
 .include "tables.inc"
 bit_of:     .byte 1, 2, 4, 8
+arw_rl:     .byte <(ARW_HW + 320), <(ARW_HH + 184)  ; more than a screen past the edge
+arw_rh:     .byte >(ARW_HW + 320), >(ARW_HH + 184)
+arw_half:   .byte ARW_HW, ARW_HH
+arw_lim:    .byte ARW_HW - 14, ARW_HH - 12      ; the arrow's centre inside the edge
+arw_dir:    .byte 7, 0, 1, 6, 0, 2, 5, 4, 3     ; by (cy + 1) * 3 + cx + 1
 wander_dirs: .byte 1, 9, 8, 10, 2, 6, 4, 5
 hud_col:    .byte 1, 8, 15, 22
 pl_col:     .byte 3, 7, 10, 13          ; cyan, yellow, light red, light green
@@ -2154,7 +2379,8 @@ c_open_end:
 .endif
         .res n - .strlen(text), 0
 .endmacro
-hello:      .byte "H", 3, "ARNA"        ; version 3: GAME, NAME, GROUP, token
+hello:      .byte "H", 3, "ARNA"        ; version 3: GAME, NAME, GROUP, token (MENU builds
+                                        ; write NAME, GROUP and token here)
             PADSTR ARENA_NAME, NAME_LEN
             PADSTR ARENA_GROUP, 4
             ARENA_TOKEN                 ; (a macro from the build: 8 bytes)
@@ -2241,6 +2467,12 @@ cam_x:    .res 2
 cam_y:    .res 2
 half:     .res 1
 me:       .res 1                        ; this machine's slot (the camera's ship)
+arr_d:    .res PLAYERS                  ; the opponent arrows (arrows)
+arr_xl:   .res PLAYERS
+arr_xh:   .res PLAYERS
+arr_y:    .res PLAYERS
+arr_cx:   .res 1
+arr_ax:   .res 2
 .if .defined(NET)
 handle:   .res 1                        ; the UDP socket
 ns:       .res 1                        ; the command running: NS_*
@@ -2279,4 +2511,9 @@ r_ok:     .res 2
 r_bad:    .res 1
 r_badstep: .res 2
 r_left:   .res 2
+.endif
+
+.include "arena_sfx.inc"
+.if .defined(MENU)
+.include "arena_menu.inc"
 .endif

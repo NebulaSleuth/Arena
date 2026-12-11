@@ -100,8 +100,8 @@ def arena_chars():
 
 
 def sprite_frames():
-    """16 ship headings (multicolour) and 4 explosion frames (hi-res), 64
-    bytes each. Heading h is frame f of arena_ship.png flipped as
+    """16 ship headings (multicolour), 4 explosion frames and 8 opponent
+    arrows (hi-res), 64 bytes each. Heading h is frame f of arena_ship.png flipped as
     build.arena_tables says (0-4 as drawn, then flips)."""
     ship = Image.open(B.ART / "arena_ship.png").convert("RGBA")
     out = bytearray()
@@ -154,6 +154,11 @@ def sprite_frames():
                 for x in range(8):
                     v = (v << 1) | int(bits[y, k * 8 + x])
                 out.append(v)
+        out.append(0)
+    for rows in B.arena_arrows():       # 8 arrows (hi-res), 16x16 centred in 24x21
+        for y in range(21):
+            v = rows[y - 2] << 4 if 2 <= y < 18 else 0
+            out += bytes((v >> 16, (v >> 8) & 255, v & 255))
         out.append(0)
     return bytes(out)
 
