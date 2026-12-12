@@ -22,7 +22,7 @@ Writes, all drawn here from shapes and seeded noise (no outside assets):
                     ships and bullets cannot pass) and "spawns" (pixel
                     centres of the 8 places a ship can start)
 
-The outputs are committed (demos/art/), so building needs no Pillow.
+The outputs are committed (src/art/), so building needs no Pillow.
 """
 import json
 import math

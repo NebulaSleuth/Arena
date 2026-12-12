@@ -1,0 +1,4 @@
+src/build/
+tests/hw/build/
+__pycache__/
+.claude/launch.json

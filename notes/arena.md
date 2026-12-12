@@ -1,5 +1,12 @@
 # Arena: a networked multiplayer shooter for VIC-X v1
 
+> Paths in this file are from when Arena lived in the VIC-X repository:
+> `demos/` there is `src/` here (`demos/build.py arena` is `src/build.py`).
+> The relay (`arena/`: `relay.py`, `protocol.py`, `fakeplayer.py`,
+> `stats.py`, `games.json`, `test_relay.py`) is now its own repository,
+> Relay (https://github.com/NebulaSleuth/Relay); run it from there.
+> Other demos named here (`demos/bullets.s`) stay in VIC-X.
+
 Design draft, 2026-12-06. Nothing is built yet. Working name "Arena"; the
 game needs a name of its own (not a nod to an existing game).
 
