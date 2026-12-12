@@ -613,6 +613,35 @@ step and checksum messages stay as they are.
   D77F (the winner is not game state). DRAW! checked in VICE on the VIC-X
   version; the stock version runs the same code.
 
+### 6.10.1 RENAME, X-Racer, a lobby rejoin (2026-12-12)
+
+Asked for by the X-Racer session (racer commit 6d0c5b8 sends RENAME).
+
+- RENAME: a new name renames the profile when the new name is free,
+  instead of registering a second one. On the wire it is REGISTER "N"
+  with 24 bytes: new NAME (8), old NAME (8), the old name's token (8);
+  the 8-byte form is still a plain REGISTER. The relay answers:
+  - the token already the new name's: KEY 0 with it (a repeat whose KEY
+    was lost; answered before the one-a-second limit);
+  - the token the old name's, the new name taken: KEY 1;
+  - the token the old name's, the new name free: the player and its
+    results take the new name in one transaction, KEY 0 with the same
+    token (its hash is unchanged), logged as event=rename;
+  - the old name not registered, or not this token's: a plain REGISTER of
+    the new name; a bad new name: KEY 2.
+  `matches.detail` (the JSON of who played) keeps the old name. A match
+  that ends after its player renamed is recorded under the old name.
+- `games.json`: "RACR", X-Racer, 2-4 players, 25 steps a second, input
+  delay 1, a 10 s countdown, up to 6 minutes. Its counts are POINTS
+  (10/6/4/3 by place) and PODIUMS; the board ranks by points, then wins,
+  then fewest matches.
+- Fixed: a lobby player dropped as silent stayed in the relay's address
+  table, so its next HELLO crashed the handler and it could never join
+  again from that address. A player who leaves a lobby for any reason now
+  leaves the table too.
+- Tests rename and lobby_rejoin (lobby_rejoin fails without the fix);
+  18 of 18 pass.
+
 ### 6.11 Hardening for an open relay (planned, M7)
 
 Anyone may use the relay: no sign-up beyond a name, no allow-list. What

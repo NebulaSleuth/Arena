@@ -1245,15 +1245,33 @@ info_in:
 ; ===========================================================================
 ; ARENA.CFG: NAME and token on the game's disk
 ; ===========================================================================
+; A drive that was just reset or switched on fails a LOAD for a second or two
+; (the C64U, 2026-12-10: the game then started with no name). Any failure
+; but FILE NOT FOUND is tried again every half second, for 4 s
 cfg_load:
         lda #0                          ; no KERNAL messages
         jsr K_SETMSG
-        jsr cfg_name                    ; secondary 0: to cfg, not the file's address
+        lda #8
+        sta cfg_try
+@again: jsr cfg_name                    ; secondary 0: to cfg, not the file's address
         lda #0
         ldx #<cfg
         ldy #>cfg
         jsr K_LOAD
-        bcs @none
+        bcc @got
+        cmp #4                          ; FILE NOT FOUND: no name yet
+        beq @none
+        dec cfg_try
+        beq @none
+        ldx #50                         ; half a second: $D012 is 0 twice a frame
+:       lda $D012
+        bne :-
+:       lda $D012
+        beq :-
+        dex
+        bne :--
+        jmp @again
+@got:
         ldx #0                          ; a name of A-Z 0-9 "-", then $00s
 @c:     lda cfg,x
         beq @pad
@@ -1484,6 +1502,7 @@ mi:       .res 1
 lr:       .res 1
 lz:       .res 1
 dev:      .res 1
+cfg_try:  .res 1
 was_over: .res 1
 net_up:   .res 1
 leaving:  .res 1
