@@ -39,7 +39,7 @@ NEED_FEAT    = VICX_FEAT_TILES | VICX_FEAT_SPRITES | VICX_FEAT_BLITTER
 CPU_TEXT     = $0400 + 1 * 40 + 32  ; "FPS nn" on the score line's second row
 LD_IN_FIT    = 1                    ; the loader's buffer sized to the data's
 LD_IN        = ($6000 - DATA_MAX_PACKED - $100) & $FF00   ; largest block, under LD_OUT
-.include "demo.inc"
+.include "kit.inc"
 .include "assets.inc"
 
 ; --- VRAM ----------------------------------------------------------------

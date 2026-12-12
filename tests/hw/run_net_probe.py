@@ -108,7 +108,7 @@ def build(ip, tcp, udp):
         f'.define NET_HOST "{ip}"\nTCP_PORT = {tcp}\nUDP_PORT = {udp}\n')
     obj, prg = BUILD / "net_probe.o", BUILD / "net_probe.prg"
     subprocess.run([CC65 / "ca65", "-I", BUILD, "-o", obj, HERE / "net_probe.s"], check=True)
-    subprocess.run([CC65 / "ld65", "-C", REPO / "src" / "lib" / "demo.cfg", "-o", prg, obj], check=True)
+    subprocess.run([CC65 / "ld65", "-C", REPO / "kit" / "ld" / "demo.cfg", "-o", prg, obj], check=True)
     return prg
 
 

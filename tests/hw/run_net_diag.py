@@ -75,7 +75,7 @@ def main():
                                          + (f"START_WAIT = {a.start_wait}\n" if a.start_wait else ""))
     obj, prg = P.BUILD / "net_diag.o", P.BUILD / "net_probe.prg"     # the C64U path uploads net_probe.prg
     subprocess.run([P.CC65 / "ca65", "-I", P.BUILD, "-o", obj, P.HERE / "net_diag.s"], check=True)
-    subprocess.run([P.CC65 / "ld65", "-C", P.REPO / "src" / "lib" / "demo.cfg", "-o", prg, obj], check=True)
+    subprocess.run([P.CC65 / "ld65", "-C", P.REPO / "kit" / "ld" / "demo.cfg", "-o", prg, obj], check=True)
 
     board = P.Elite(a.host) if a.board == "elite" else P.C64U(a.host, a.trx, a.dir)
     board.run(prg)

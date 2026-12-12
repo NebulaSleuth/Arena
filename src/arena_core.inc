@@ -931,7 +931,7 @@ state_sum:
 ; reply (a READ with nothing there takes 40 ms). It alternates: an INPUT
 ; (HELLO before the game) every second frame, a READ otherwise.
 ; ===========================================================================
-.ifndef UCI_CTRL                         ; (the VIC-X build has them from demo.inc)
+.ifndef UCI_CTRL                         ; (the VIC-X build has them from kit.inc)
 UCI_CTRL   = $DF1C
 UCI_CMD    = $DF1D
 UCI_RESP   = $DF1E

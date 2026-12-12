@@ -25,6 +25,10 @@ milestones are in [notes/arena.md](notes/arena.md).
 
 ## Building
 
+Clone with the kit: `git clone --recursive`, or `git submodule update --init`
+after a plain clone. `kit/` is [vicx-kit](https://github.com/NebulaSleuth/vicx-kit),
+the VIC-X games' shared start-up, loader, hardware headers and build tools.
+
 Needs:
 
 - cc65 (`ca65`, `ld65`): set `VICX_CC65` to its `bin` folder.
@@ -75,9 +79,10 @@ target (`run_net_probe.py`, `run_net_diag.py`; they need a board).
 ## Layout
 
 - `src/`: the game, its art (`src/art/`, drawn by `tools/gen_arena.py`) and
-  build scripts; `src/lib/` and `include/` are VIC-X's shared code.
-- `tools/`: the art generator and VIC-X's converters and packers.
-- Files copied from VIC-X are listed in [VENDORED.md](VENDORED.md).
+  build scripts; `src/lib/arena64.cfg` the stock version's memory map.
+- `tools/`: the art generator.
+- `kit/`: the vicx-kit submodule (VIC-X v2's headers from `kit/hw/v2`, the
+  start-up and loader `kit.inc`, the packer and converters in `kit/vicxkit/`).
 
 ## License
 

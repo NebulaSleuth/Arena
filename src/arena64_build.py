@@ -23,7 +23,6 @@ import argparse
 import colorsys
 import json
 import os
-import subprocess
 import sys
 from pathlib import Path
 
@@ -32,7 +31,8 @@ from PIL import Image
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import build as B  # noqa: E402
+import build as B  # noqa: E402  (which puts kit/ on sys.path)
+from vicxkit import build as K, d64write  # noqa: E402
 
 OUT = B.BUILD / "arena64"
 # the VIC-II palette (Pepto), for matching the art's colours
@@ -185,24 +185,18 @@ def make(defs):
 
 
 def assemble(defs):
-    obj, prg = OUT / "arena64.o", OUT / "arena64.prg"
-    d = [x for v in defs for x in ("-D", v)]
-    B.run([Path(B.CC65) / "ca65", "-g", *d, "-I", B.REPO / "include", "-I", HERE / "lib", "-I", OUT,
-           "--bin-include-dir", OUT, "-o", obj, HERE / "arena64.s"])
-    B.run([Path(B.CC65) / "ld65", "-C", HERE / "lib" / "arena64.cfg", "-Ln", OUT / "arena64.lbl", "-o", prg, obj])
-    return prg
+    return K.assemble(HERE / "arena64.s", OUT / "arena64.prg", B.HW, include=(HERE / "lib", OUT),
+                      cfg=HERE / "lib" / "arena64.cfg", defs=defs, extra=["--bin-include-dir", OUT])
 
 
 def disk(prg64):
     """build/arena-both.d64: ARENA (the launcher, first so LOAD"*",8 finds it),
     ARENA-X and its ARENA.DAT (build.py arena, with the same VICX_DEMO_DEFS),
     ARENA-64."""
-    B.run([sys.executable, HERE / "build.py", "arena"])
-    obj, boot = OUT / "arena_boot.o", OUT / "arena_boot.prg"
-    B.run([Path(B.CC65) / "ca65", "-I", B.REPO / "include", "-o", obj, HERE / "arena_boot.s"])
-    B.run([Path(B.CC65) / "ld65", "-C", HERE / "lib" / "demo.cfg", "-o", boot, obj])
+    K.run([sys.executable, HERE / "build.py", "arena"])
+    boot = K.assemble(HERE / "arena_boot.s", OUT / "arena_boot.prg", B.HW, defs=[], debug=False, lbl=False)
     image = B.BUILD / "arena-both.d64"
-    B.d64write.write(image, "ARENA", "VX", [
+    d64write.write(image, "ARENA", "VX", [
         ("ARENA", "prg", boot.read_bytes(), 10),
         ("ARENA-X", "prg", (B.BUILD / "arena.prg").read_bytes(), 10),
         ("ARENA.DAT", "seq", (B.BUILD / "arena.dat").read_bytes(), "122ms"),
