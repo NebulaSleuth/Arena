@@ -107,6 +107,7 @@ menu_start:
         lda #8
 :       sta dev
         jsr cfg_load
+        jsr rly_load
         ; fall through
 
 ; menu_enter: the menu, over a game of four bots
@@ -1365,6 +1366,224 @@ cfg_name:                               ; SETNAM "ARENA.CFG", SETLFS 1,dev,0
         ldy #0
         jmp K_SETLFS
 
+
+; ===========================================================================
+; VICX.RLY: the relay, every VIC-X game's
+; ===========================================================================
+; One line of ASCII text made on a PC, the relay as host[:port]
+; (arena.nebulasleuth.com:6465, 192.168.1.200), at the root of /SD, else
+; /Usb0, else /Usb1, else in the Ultimate's home folder: where every VIC-X
+; game looks for VICX.ID. Read once at the start through the command
+; interface's DOS target; c_open's host and port then come from it. A file
+; that is missing, or not such a line (a host of 1-63 characters, a port of
+; 1-65535), leaves the built-in relay.
+RLY_MAX = 80                            ; the bytes read
+rly_load:
+        lda UCI_CMD                     ; (no interface: the built-in relay)
+        cmp #$C9
+        bne @r
+        lda #CT_ABORT | CT_CLRERR       ; as it was left: aborted, its error
+        sta UCI_CTRL                    ; cleared, idle
+        ldx #0
+        ldy #0
+:       lda UCI_CTRL
+        and #ST_STATE
+        beq :+
+        dex
+        bne :-
+        dey
+        bne :-
+:       lda #0
+        sta rl_d
+@dir:   ldx rl_d
+        lda rl_dl,x
+        ldy rl_dh,x
+        jsr dos_cmd
+        bcs @next
+        lda #<c_rlo
+        ldy #>c_rlo
+        jsr dos_cmd
+        bcc @read
+@next:  inc rl_d
+        lda rl_d
+        cmp #4
+        bcc @dir
+@r:     rts
+@read:  lda #0
+        sta rlen
+        lda #<c_rlr                     ; (judged by its bytes: the status
+        ldy #>c_rlr                     ; comes after the data)
+        jsr dos_cmd
+        jsr rly_parse
+        lda #<c_rlc
+        ldy #>c_rlc
+        ; falls into dos_cmd
+
+; dos_cmd: the command A:Y (length, then the bytes) to its end: the reply in
+; rbuf (rlen), the status in sbuf. Carry clear when the status is 00 (OK).
+; Given up after some 20 s (a folder change reads its whole listing, long
+; on a full card), the command aborted: carry set.
+dos_cmd:
+        tax
+        jsr uci_issue
+        lda #0
+        sta rl_w
+        sta rl_w + 1
+        lda #8
+        sta rl_w + 2
+@wait:  jsr uci_ready
+        bcs @done
+        inc rl_w
+        bne @wait
+        inc rl_w + 1
+        bne @wait
+        dec rl_w + 2
+        bne @wait
+        lda #CT_ABORT | CT_CLRERR
+        sta UCI_CTRL
+        sec
+        rts
+@done:  jsr uci_collect
+        lda sbuf
+        cmp #'0'
+        bne :+
+        lda sbuf + 1
+        cmp #'0'
+        bne :+
+        clc
+        rts
+:       sec
+        rts
+
+; rbuf (rlen bytes) as host[:port] into c_open, or nothing changed.
+rly_parse:
+        ldx #0
+        lda rlen                        ; (a UTF-8 mark at the start: passed)
+        cmp #3
+        bcc @sp
+        lda rbuf
+        cmp #$EF
+        bne @sp
+        lda rbuf + 1
+        cmp #$BB
+        bne @sp
+        lda rbuf + 2
+        cmp #$BF
+        bne @sp
+        ldx #3
+@sp:    cpx rlen                        ; spaces and tabs before it: passed
+        bcs @b1
+        lda rbuf,x
+        cmp #' '
+        beq :+
+        cmp #9
+        bne @host
+:       inx
+        bne @sp
+@host:  stx rl_s
+@hc:    cpx rlen                        ; the host: to ":", a space or a
+        bcs @hend                       ; control character, or the end
+        lda rbuf,x
+        cmp #':'
+        beq @hend
+        cmp #'!'
+        bcc @hend
+        cmp #$7F
+        bcs @b1
+        inx
+        bne @hc                         ; (always: rlen is at most RLY_MAX)
+@b1:    rts
+@hend:  txa
+        sec
+        sbc rl_s
+        beq @b1
+        cmp #RLY_HOST + 1
+        bcs @b1
+        sta rl_n
+        lda #<RELAY_PORT                ; no port: the built-in one
+        sta rl_p
+        lda #>RELAY_PORT
+        sta rl_p + 1
+        cpx rlen
+        bcs @nop
+        lda rbuf,x
+        cmp #':'
+        beq @port
+@nop:   jmp @ok
+@port:  lda #0                          ; the port: digits, to a space or a
+        sta rl_p                        ; control character, or the end
+        sta rl_p + 1
+        inx
+        cpx rlen
+        bcs @bad
+        lda rbuf,x
+        cmp #'!'
+        bcc @bad
+@pd:    cpx rlen
+        bcs @pend
+        lda rbuf,x
+        cmp #'!'
+        bcc @pend
+        sec
+        sbc #'0'
+        cmp #10
+        bcs @bad
+        pha
+        asl rl_p                        ; rl_p * 10 + the digit, to 65535
+        rol rl_p + 1
+        bcs @badp
+        lda rl_p
+        sta rl_q
+        lda rl_p + 1
+        sta rl_q + 1
+        asl rl_p
+        rol rl_p + 1
+        bcs @badp
+        asl rl_p
+        rol rl_p + 1
+        bcs @badp
+        lda rl_p
+        clc
+        adc rl_q
+        sta rl_p
+        lda rl_p + 1
+        adc rl_q + 1
+        sta rl_p + 1
+        bcs @badp
+        pla
+        clc
+        adc rl_p
+        sta rl_p
+        bcc :+
+        inc rl_p + 1
+        beq @bad
+:       inx
+        bne @pd
+@badp:  pla
+@bad:   rts
+@pend:  lda rl_p
+        ora rl_p + 1
+        beq @bad
+@ok:    ldy #0                          ; into c_open
+        ldx rl_s
+:       lda rbuf,x
+        sta c_host,y
+        inx
+        iny
+        cpy rl_n
+        bne :-
+        lda #0
+        sta c_host,y
+        tya
+        clc
+        adc #5                          ; NET_T, N_UDP, the port, the 0
+        sta c_open
+        lda rl_p
+        sta c_open + 3
+        lda rl_p + 1
+        sta c_open + 4
+        rts
+
 ; ===========================================================================
 .rodata
 prow_lo:
@@ -1388,6 +1607,15 @@ ent_chars:  .byte $20
             .byte i + 1
             .endrepeat
             .byte $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $2D
+c_rlo:      .byte 11, 1, $02, $01, "VICX.RLY" ; DOS: open to read
+c_rlr:      .byte 4, 1, $04, RLY_MAX, 0 ; read
+c_rlc:      .byte 2, 1, $03             ; close
+c_rsd:      .byte 5, 1, $11, "/SD"      ; change to /SD
+c_ru0:      .byte 7, 1, $11, "/Usb0"
+c_ru1:      .byte 7, 1, $11, "/Usb1"
+c_rhm:      .byte 2, 1, $17             ; the home folder
+rl_dl:      .byte <c_rsd, <c_ru0, <c_ru1, <c_rhm
+rl_dh:      .byte >c_rsd, >c_ru0, >c_ru1, >c_rhm
 f_cfg:      .byte "ARENA.CFG"
 f_cfg_end:
 f_scr:      .byte "S0:ARENA.CFG"
@@ -1488,6 +1716,12 @@ m_saving:   SC "SAVING ARENA.CFG"
 m_nodrive:  SC "NO DRIVE: NOT SAVED"
 
 .bss
+rl_d:     .res 1                        ; rly_load: the place tried
+rl_w:     .res 3                        ; dos_cmd: the wait
+rl_s:     .res 1                        ; rly_parse: the host's start,
+rl_n:     .res 1                        ; its length,
+rl_p:     .res 2                        ; the port,
+rl_q:     .res 2                        ; the port * 2
 mode:     .res 1
 mscr:     .res 1                        ; S_*
 msel:     .res 1                        ; the main screen's entry

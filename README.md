@@ -51,12 +51,22 @@ Build options, as environment variables:
 - `VICX_DEMO_DEFS`: symbols for ca65, e.g. `NET` (a network build),
   `AUTOPLAY SEED=$1234` (all bots, a fixed seed, the checksum shown at a set
   step), `REPLAY` (plays back a relay session and checks its checksums).
-- `ARENA_RELAY`: the relay's `host:port`.
+- `ARENA_RELAY`: the relay's `host:port` (default
+  `arena.nebulasleuth.com:6465`). A `VICX.RLY` file overrides it; see Running.
 - `ARENA_REPLAY`, `ARENA_SLOT`: for REPLAY builds, the relay's `.replay` file
   (its `.log` beside it) and the slot whose checksums to check.
 - `ARENA_NAME`, `ARENA_GROUP`, `ARENA_TOKEN`: the player's defaults.
 
 ## Running
+
+`VICX.RLY` changes the relay without a new build. It is a plain text file
+holding one line, `host[:port]`: for example `192.168.1.200` or
+`arena.nebulasleuth.com:6465`. Make it in Notepad and put it where
+`VICX.ID` is looked for: the root of `/SD`, `/Usb0` or `/Usb1`, else the
+Ultimate's home folder. MENU builds read it once at the start, as every
+VIC-X game does. The host is 1-63 characters, and the port is 1-65535,
+with the built-in port if it's left out. A missing or malformed file means
+the built-in relay.
 
 In the VICE fork with VIC-X:
 

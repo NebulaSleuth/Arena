@@ -2370,9 +2370,11 @@ wins_text:  .byte $10, $0C, $01, $19, $05, $12, $20, $31, $20, $17, $09, $0E, $1
         .byte 0
 .endmacro
 c_ident:    .byte 2, NET_T, $01
-c_open:     .byte c_open_end - c_open - 1, NET_T, N_UDP, <RELAY_PORT, >RELAY_PORT
-            .byte RELAY_HOST, 0
-c_open_end:
+RLY_HOST = 63                           ; a relay's host, at most (VICX.RLY)
+.assert .strlen(RELAY_HOST) >= 1 .and .strlen(RELAY_HOST) <= RLY_HOST, error, "RELAY_HOST: 1-63 characters"
+c_open:     .byte .strlen(RELAY_HOST) + 5, NET_T, N_UDP, <RELAY_PORT, >RELAY_PORT
+c_host:     .byte RELAY_HOST, 0         ; (written: VICX.RLY's, if there is one)
+            .res RLY_HOST - .strlen(RELAY_HOST), 0
 .macro PADSTR text, n                   ; ASCII, padded with $00 to n bytes
 .if .strlen(text) > 0
         .byte text

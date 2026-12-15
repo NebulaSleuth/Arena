@@ -92,7 +92,7 @@ def arena_files():
     info = json.loads((ART / "arena.json").read_text())
     (BUILD / "arena_solid.bin").write_bytes(bytes(int(c) for row in info["solid"] for c in row))
     (BUILD / "arena_replay.bin").write_bytes(arena_replay())
-    host, port = os.environ.get("ARENA_RELAY", "192.168.1.181:6465").rsplit(":", 1)
+    host, port = os.environ.get("ARENA_RELAY", "arena.nebulasleuth.com:6465").rsplit(":", 1)
     return [f'.define RELAY_HOST "{host}"', f"RELAY_PORT = {int(port)}", *arena_player()]
 
 
