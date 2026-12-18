@@ -923,14 +923,14 @@ name_ok:
         bne name_done
 @new:   jsr net_need
         bcs @guest
-        lda #'N'                        ; REGISTER: NAME
+        lda #'N'                        ; REGISTER: NAME, COOKIE
         sta ask_buf
         ldx #NAME_LEN - 1
 :       lda nbuf,x
         sta ask_buf + 1,x
         dex
         bpl :-
-        lda #1 + NAME_LEN
+        lda #1 + NAME_LEN + 8           ; (and the cookie: send_ask's)
         sta ask_len
         lda #'K'
         jsr ask_start
@@ -992,7 +992,18 @@ send_ask:                               ; from net_poll
         jsr back_main
         MSG m_noanswer
         rts
-:       ldx ask_len
+:       lda ask_len                     ; the latest cookie: ask_buf's last 8 bytes
+        sec
+        sbc #8
+        tay
+        ldx #0
+:       lda hello_cookie,x
+        sta ask_buf,y
+        iny
+        inx
+        cpx #8
+        bne :-
+        ldx ask_len
         dex
 :       lda ask_buf,x
         sta cbuf + 4,x
@@ -1013,7 +1024,16 @@ send_bye:                               ; from net_poll: BYE, then the menu
 ; menu_read: a datagram while not in a match: only the answer asked for
 menu_read:
         lda rbuf + 2
-        cmp ask_want
+        cmp #'C'                        ; CHALLENGE: keep the cookie, ask again at once
+        bne @ans
+        lda ask_want
+        beq @out                        ; (nothing asked)
+        jsr take_cookie
+        dec ask_tries                   ; (not a failed try)
+        lda #25
+        sta nf_send
+        rts
+@ans:   cmp ask_want
         bne @out
         lda #0
         sta ask_want
@@ -1039,7 +1059,7 @@ net_refused:
 ; The leaderboard: QUERY a page, show the PAGE
 ; ===========================================================================
 ask_page:
-        lda #'Q'                        ; QUERY: GAME, page, NAME
+        lda #'Q'                        ; QUERY: GAME, page, NAME, COOKIE
         sta ask_buf
         ldx #3
 :       lda hello + 2,x
@@ -1053,7 +1073,7 @@ ask_page:
         sta ask_buf + 6,x
         dex
         bpl :-
-        lda #6 + NAME_LEN
+        lda #6 + NAME_LEN + 8           ; (and the cookie: send_ask's)
         sta ask_len
         lda #'P'
         jsr ask_start
@@ -1750,7 +1770,7 @@ nbuf:     .res NAME_LEN
 ask_want: .res 1                        ; the answer's letter, 0: nothing asked
 ask_len:  .res 1
 ask_tries: .res 1
-ask_buf:  .res 16
+ask_buf:  .res 24                       ; REGISTER 17 bytes, QUERY 22
 lb_page:  .res 1
 lb_count: .res 1
 lb_total: .res 2

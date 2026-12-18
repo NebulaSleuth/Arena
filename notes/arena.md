@@ -649,6 +649,28 @@ Asked for by the X-Racer session (racer commit 6d0c5b8 sends RENAME).
 - Tests rename and lobby_rejoin (lobby_rejoin fails without the fix);
   18 of 18 pass.
 
+### 6.10.2 Protocol version 4 on the C64 (2026-12-17)
+
+The relay's address check (Relay repo, `docs/relay.md` 6.13; the cause is
+6.11 item 1 below) needs the games to carry a cookie. Arena now speaks
+version 4 only, as `relaynotes.md` describes:
+
+- HELLO is version 4 and 34 bytes: `hello_cookie` (8) after the token is
+  the one cookie store. `send_ask` copies it into the last 8 bytes of
+  every REGISTER (17 bytes) and QUERY (22), so a resent question always
+  carries the latest. `cbuf` is 48 bytes and `ask_buf` 24.
+- A CHALLENGE `C` in a lobby (`on_read`, `on_challenge`) keeps the cookie
+  and sends the HELLO at once; in the menu (`menu_read`) it does the same
+  for the question out, and gives back the try it cost.
+- REFUSED 2 (the version) shows UPDATE ARENA.
+
+Tested without a board: `tests/relay_v4.py` runs the MENU build of the
+stock version in the Relay repo's 6502 simulator against a relay started
+with `--v4-only`: HELLO, QUERY and REGISTER each get a CHALLENGE, then a
+WELCOME, a PAGE and a KEY; a version 3 HELLO gets REFUSED 2. Not yet tried
+on the C64U or the Elite, and the VIC-X version is built (the same
+`arena_core.inc` and `arena_menu.inc`) but not run.
+
 ### 6.11 Hardening for an open relay (planned, M7)
 
 Anyone may use the relay: no sign-up beyond a name, no allow-list. What

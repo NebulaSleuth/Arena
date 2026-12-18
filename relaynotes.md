@@ -1,5 +1,9 @@
 # Relay notes: protocol version 4 (the address check)
 
+**Done 2026-12-17** (notes/arena.md 6.10.2, `tests/relay_v4.py`): Arena
+sends version 4 only. Still to do: a match on real hardware against the
+hosted relay. The rest of this file is the plan as it was given.
+
 From the relay repo (github.com/NebulaSleuth/Relay, `docs/relay.md`
 section 6.13), 2026-12-12. What Arena has to change to speak version 4.
 Until then nothing breaks: the relay still serves version 3. The relay's

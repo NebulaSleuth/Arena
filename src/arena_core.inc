@@ -1313,6 +1313,22 @@ send_cbuf:                              ; WRITE_SOCKET of cbuf + 4 on; A = comma
         ldy #>cbuf
         jmp uci_issue
 
+on_challenge:                           ; a CHALLENGE in a lobby: the HELLO again, at once
+        jsr take_cookie
+        lda #25
+        sta nf_send
+        rts
+
+; take_cookie: a CHALLENGE's cookie (rbuf + 3 on) into hello_cookie, the one
+; store HELLO, REGISTER and QUERY send (protocol 4, the address check)
+take_cookie:
+        ldx #7
+:       lda rbuf + 3,x
+        sta hello_cookie,x
+        dex
+        bpl :-
+        rts
+
 ; --- a datagram from the relay ---------------------------------------------------
 on_read:
         lda rlen                        ; the reply: count (2 bytes), then the datagram
@@ -1330,7 +1346,10 @@ on_read:
 :
 .endif
         lda rbuf + 2
-        cmp #'T'
+        cmp #'C'                        ; CHALLENGE: the address check
+        bne :+
+        jmp on_challenge
+:       cmp #'T'
         bne :+
         jmp on_steps
 :       cmp #'S'
@@ -1362,7 +1381,11 @@ on_read:
         ldx #<m_refused
         ldy #>m_refused
         lda rbuf + 3
-        cmp #5                          ; 5: the name is someone else's
+        cmp #2                          ; 2: the version (the relay wants a newer one)
+        bne :+
+        ldx #<m_update
+        ldy #>m_update
+:       cmp #5                          ; 5: the name is someone else's
         bne :+
         ldx #<m_taken
         ldy #>m_taken
@@ -2381,12 +2404,15 @@ c_host:     .byte RELAY_HOST, 0         ; (written: VICX.RLY's, if there is one)
 .endif
         .res n - .strlen(text), 0
 .endmacro
-hello:      .byte "H", 3, "ARNA"        ; version 3: GAME, NAME, GROUP, token (MENU builds
-                                        ; write NAME, GROUP and token here)
+hello:      .byte "H", 4, "ARNA"        ; version 4: GAME, NAME, GROUP, token, COOKIE (MENU
+                                        ; builds write NAME, GROUP and token here)
             PADSTR ARENA_NAME, NAME_LEN
             PADSTR ARENA_GROUP, 4
             ARENA_TOKEN                 ; (a macro from the build: 8 bytes)
-HELLO_LEN = * - hello
+hello_cookie:
+            .res 8, 0                   ; the latest CHALLENGE's cookie (REGISTER and QUERY's too)
+HELLO_LEN = * - hello                   ; 34
+.assert HELLO_LEN = 34, error, "HELLO is 34 bytes in protocol 4"
 col10:      .byte 0, 10, 20, 30
 m_count:    SC "STARTING IN"
 m_public:   .byte $10, $15, $02, $0C, $09, $03   ; "PUBLIC"
@@ -2399,6 +2425,7 @@ m_go:       SC "GO!"
 m_desync:   SC "DESYNC AT"
 m_refused:  SC "THE RELAY SAID NO"
 m_taken:    SC "THE NAME IS TAKEN"
+m_update:   SC "UPDATE ARENA"
 m_ended:    SC "THE RELAY ENDED THE GAME"
 m_draw:     SC "DRAW!"
 .endif
@@ -2494,7 +2521,7 @@ tag:      .res RING                     ; low byte of the step in each ring slot
 ring:     .res RING * 4
 rbuf:     .res 256
 sbuf:     .res 16
-cbuf:     .res 32
+cbuf:     .res 48                       ; 4 bytes of UCI header, then the message (HELLO: 34)
 names:    .res NAME_LEN * PLAYERS       ; START's NAMES
 res_state: .res 1                       ; RES_*
 res_tog:  .res 1
