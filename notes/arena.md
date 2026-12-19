@@ -659,17 +659,32 @@ version 4 only, as `relaynotes.md` describes:
   the one cookie store. `send_ask` copies it into the last 8 bytes of
   every REGISTER (17 bytes) and QUERY (22), so a resent question always
   carries the latest. `cbuf` is 48 bytes and `ask_buf` 24.
-- A CHALLENGE `C` in a lobby (`on_read`, `on_challenge`) keeps the cookie
-  and sends the HELLO at once; in the menu (`menu_read`) it does the same
-  for the question out, and gives back the try it cost.
-- REFUSED 2 (the version) shows UPDATE ARENA.
+- A CHALLENGE is taken only whole: 9 bytes (`take_cookie`, carry set for
+  anything else, which is ignored).
+- In a lobby (`on_read`) a CHALLENGE only keeps the cookie: the next HELLO,
+  at most half a second later, carries it. Sending at once would let a
+  stream of Cs (forged, or a NAT whose port keeps changing) make the C64
+  send as fast as they come.
+- In the menu (`menu_read`) the first CHALLENGE of a question gives back
+  the try it cost and asks again at once (`ask_chal`, cleared by
+  `ask_start`); later ones keep the cookie and wait for the next try, so
+  ASK_TRIES still ends a question that is challenged forever.
+- REFUSED 2 (the version) shows UPDATE ARENA, in a lobby and, while
+  REGISTER or QUERY is out, in the menu (before, a REFUSED to a question
+  was dropped and ended in THE RELAY DOES NOT ANSWER).
+
+Review (`/dev:mirrored-review`, 2026-12-17): the cap and the whole-only
+CHALLENGE came from it, and the test below was widened to cover them.
 
 Tested without a board: `tests/relay_v4.py` runs the MENU build of the
 stock version in the Relay repo's 6502 simulator against a relay started
-with `--v4-only`: HELLO, QUERY and REGISTER each get a CHALLENGE, then a
-WELCOME, a PAGE and a KEY; a version 3 HELLO gets REFUSED 2. Not yet tried
-on the C64U or the Elite, and the VIC-X version is built (the same
-`arena_core.inc` and `arena_menu.inc`) but not run.
+with `--v4-only`. HELLO (`send_hello`), QUERY (`ask_page`) and REGISTER
+(`name_ok`), each from a new address with no cookie, get a CHALLENGE, then
+a WELCOME, a PAGE and a KEY. Also: a 1-byte CHALLENGE is ignored, a second
+CHALLENGE to one question gives no try back, and REFUSED 2 shows UPDATE
+ARENA in a lobby and in the menu. Not tried: the NET-only build (its
+REFUSED goes to `net_fail`), the VIC-X version (built from the same
+`arena_core.inc` and `arena_menu.inc`, not run), and the C64U or the Elite.
 
 ### 6.11 Hardening for an open relay (planned, M7)
 

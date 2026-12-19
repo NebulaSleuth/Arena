@@ -86,7 +86,8 @@ shoots.
 `tests/relay_v4.py` checks the relay protocol (version 4, the address
 check) in Arena's own code without a board: build with
 `VICX_DEMO_DEFS=MENU python arena64_build.py`, then run it with the Relay
-repo beside this one (or its path as the argument).
+repo beside this one (or its path as the argument). It uses the Relay
+repo's `client/sim6502.py`, which is not yet committed there.
 
 `tests/hw/` has the network probes used to measure the Ultimates' network
 target (`run_net_probe.py`, `run_net_diag.py`; they need a board).

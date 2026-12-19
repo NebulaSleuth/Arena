@@ -978,6 +978,7 @@ ask_start:                              ; A = the answer's letter; ask_buf, ask_
         sta ask_want
         lda #0
         sta ask_tries
+        sta ask_chal
         lda #25                         ; at once
         sta nf_send
         rts
@@ -1024,15 +1025,36 @@ send_bye:                               ; from net_poll: BYE, then the menu
 ; menu_read: a datagram while not in a match: only the answer asked for
 menu_read:
         lda rbuf + 2
-        cmp #'C'                        ; CHALLENGE: keep the cookie, ask again at once
-        bne @ans
+        cmp #'C'                        ; CHALLENGE: keep the cookie
+        bne @r
         lda ask_want
         beq @out                        ; (nothing asked)
         jsr take_cookie
-        dec ask_tries                   ; (not a failed try)
+        bcs @out                        ; (not a whole one)
+        lda ask_chal                    ; the first for this question: asked again at
+        bne @out                        ; once, and the try given back. Later ones wait
+        lda ask_tries                   ; for the next try, so ASK_TRIES still ends it
+        beq @out                        ; (a late C, nothing sent yet: nothing to give back)
+        inc ask_chal
+        dec ask_tries
         lda #25
         sta nf_send
         rts
+@r:     cmp #'R'                        ; REFUSED while asking: the menu, and why
+        bne @ans
+        lda ask_want
+        beq @out
+        lda #0
+        sta ask_want
+        jsr back_main
+        ldx #<m_refused
+        ldy #>m_refused
+        lda rbuf + 3
+        cmp #2                          ; 2: the version (the relay wants a newer one)
+        bne :+
+        ldx #<m_update
+        ldy #>m_update
+:       jmp net_msg
 @ans:   cmp ask_want
         bne @out
         lda #0
@@ -1770,6 +1792,7 @@ nbuf:     .res NAME_LEN
 ask_want: .res 1                        ; the answer's letter, 0: nothing asked
 ask_len:  .res 1
 ask_tries: .res 1
+ask_chal: .res 1                        ; a CHALLENGE has had its try given back
 ask_buf:  .res 24                       ; REGISTER 17 bytes, QUERY 22
 lb_page:  .res 1
 lb_count: .res 1

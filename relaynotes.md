@@ -1,8 +1,12 @@
 # Relay notes: protocol version 4 (the address check)
 
 **Done 2026-12-17** (notes/arena.md 6.10.2, `tests/relay_v4.py`): Arena
-sends version 4 only. Still to do: a match on real hardware against the
-hosted relay. The rest of this file is the plan as it was given.
+sends version 4 only. Two changes from the plan below, after review: in a
+lobby a CHALLENGE does not send the HELLO at once (the next one, at most
+half a second later, carries the cookie), and in the menu only the first
+CHALLENGE of a question gives its try back. Still to do: a match on real
+hardware against the hosted relay. The rest of this file is the plan as it
+was given.
 
 From the relay repo (github.com/NebulaSleuth/Relay, `docs/relay.md`
 section 6.13), 2026-12-12. What Arena has to change to speak version 4.

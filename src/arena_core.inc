@@ -1313,20 +1313,24 @@ send_cbuf:                              ; WRITE_SOCKET of cbuf + 4 on; A = comma
         ldy #>cbuf
         jmp uci_issue
 
-on_challenge:                           ; a CHALLENGE in a lobby: the HELLO again, at once
-        jsr take_cookie
-        lda #25
-        sta nf_send
-        rts
-
 ; take_cookie: a CHALLENGE's cookie (rbuf + 3 on) into hello_cookie, the one
-; store HELLO, REGISTER and QUERY send (protocol 4, the address check)
+; store HELLO, REGISTER and QUERY send (protocol 4, the address check). Only
+; a whole one ("C" and 8 bytes): carry set and nothing taken for any other.
 take_cookie:
+        lda rbuf                        ; the datagram's length (on_read: rbuf + 1 is 0)
+        cmp #1 + 8
+        bne @no
+        lda rlen                        ; and all of it read
+        cmp #2 + 1 + 8
+        bcc @no
         ldx #7
 :       lda rbuf + 3,x
         sta hello_cookie,x
         dex
         bpl :-
+        clc
+        rts
+@no:    sec
         rts
 
 ; --- a datagram from the relay ---------------------------------------------------
@@ -1346,9 +1350,9 @@ on_read:
 :
 .endif
         lda rbuf + 2
-        cmp #'C'                        ; CHALLENGE: the address check
-        bne :+
-        jmp on_challenge
+        cmp #'C'                        ; CHALLENGE: the address check. The cookie only:
+        bne :+                          ; the next HELLO (twice a second) carries it, so
+        jmp take_cookie                 ; a stream of Cs cannot make it send faster
 :       cmp #'T'
         bne :+
         jmp on_steps
